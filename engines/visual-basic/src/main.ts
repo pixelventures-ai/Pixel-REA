@@ -32,8 +32,12 @@ export function readNative(P: Program): Map<Proc, string[]> {
   const recs = new Set<string>(), flows = routinesOf(P), r = new Map<Proc, string[]>();
   // the first pass learns what only other routines show: which return a value, which arrays hold records
   for (const [q, f] of flows) { try { const n = new NReader(P, q, f, recs), L = n.run(); finish(L, n); } catch { /* told in the second pass */ } }
+  let first = true;
   for (const [q, f] of flows) {
-    const n = new NReader(P, q, f, recs), L = n.run();
+    const n = new NReader(P, q, f, recs);
+    // what looked like an argument may be the place for a result: judged again now that every caller is known
+    if (first) { first = false; for (const [k, v] of n.w.hidden) if (!v) n.w.hidden.delete(k); for (const r of recs) if (/^(var|arg)_|^r\d/.test(r)) recs.delete(r); }
+    const L = n.run();
     finish(L, n);
     r.set(q, write(P, { proc: q, isFunc: n.isFunc, types: L.types, names: L.names, decl: L.decl, why: L.why, shape: f.blocks.size ? shape(L.blocks, L.entry, L.handlers) : undefined, classes: n.classes, sizes: n.sizes }));
   }

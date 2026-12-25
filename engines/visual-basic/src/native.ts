@@ -21,9 +21,12 @@ import { printed } from './pcode.ts';
 
 /** What is known about a loaded pointer: `ptr` = it was read from the start of this object, so it may be the object's table; `pv` = it is the data pointer of this array. */
 /** What is known about where a number came from: the table of an object, the data of an array, or a part of an array's description. */
-interface Fact { ptr?: E; pv?: E; sure?: boolean; org?: [E, number] }
-const facts = (v: unknown): Fact => { const f = v as Fact | undefined, r: Fact = {}; if (f?.ptr) r.ptr = f.ptr; if (f?.pv) { r.pv = f.pv; r.sure = f.sure; } if (f?.org) r.org = f.org; return r; };
-const none = (f: Fact) => !f.ptr && !f.pv && !f.org;
+interface Fact { ptr?: E; pv?: E; sure?: boolean; org?: [E, number]; as?: E }
+const facts = (v: unknown): Fact => { const f = v as Fact | undefined, r: Fact = {}; if (f?.ptr) r.ptr = f.ptr; if (f?.pv) { r.pv = f.pv; r.sure = f.sure; } if (f?.org) r.org = f.org; const a = f?.as ?? (isPlace(v) ? v as E : undefined); if (a) r.as = a; return r; };
+const none = (f: Fact) => !f.ptr && !f.pv && !f.org && !f.as;
+/** A variable of the source, not a register or helper. */
+const isPlace = (v: unknown): boolean => { const x = v as { k?: string; slot?: number; me?: number; ga?: number } | undefined; return x?.k === 'var' && (x.slot !== undefined ? x.slot !== 8 && x.slot < 4000 : x.me !== undefined || x.ga !== undefined); };
+const real = (e: E): E => { const a = (e as Fact).as; if (!a) return e; const { as: _, ...r } = a as E & Fact; return r as E; };
 type X = E | { k: 'sp'; x: number; t?: Ty } | { k: 'imp'; n: string; t?: Ty } | { k: 'fsw'; a?: E; b?: E; t?: Ty } | { k: 'b1'; c: E; t?: Ty } | { k: 'hr'; t?: Ty };
 type Half = Extract<E, { k: 'call' }>;
 const isHalf = (e: E): e is Half => e.k === 'call' && (e.f === '@lo' || e.f === '@hi');
@@ -422,6 +425,7 @@ export class NReader extends Reader {
     if (a.ptr && vs.every(v => key(facts(v).ptr) === key(a.ptr))) f.ptr = a.ptr;
     if (a.pv && vs.every(v => key(facts(v).pv) === key(a.pv))) { f.pv = a.pv; f.sure = vs.every(v => facts(v).sure); }
     if (a.org && vs.every(v => key(facts(v).org) === key(a.org))) f.org = a.org;
+    if (a.as && vs.every(v => { const z = facts(v).as; return !!z && show(z) === show(a.as!); })) f.as = a.as;
     if (kind(vs[0]) && vs.every(v => kind(v) === kind(vs[0]))) f.cls = kind(vs[0]);
     return none(f) && !f.cls ? undefined : f;
   }
@@ -490,7 +494,7 @@ export class NReader extends Reader {
   element(a: E, sz: number, t: Ty): E | undefined {
     const ts = terms(a);
     if (!ts) return undefined;
-    const isPart = (e: E, off: number) => (e as Fact).org?.[1] === off ? (e as Fact).org![0] : e.k === 'fld' && e.n === `f_${hex(off)}` && e.o.k !== 'ix' ? e.o : e.k === 'var' && e.slot !== undefined && e.slot < 0 && this.arrays.has(e.slot - off) ? { k: 'var', n: `var_${hex(-(e.slot - off))}`, slot: e.slot - off } as E : undefined;
+    const isPart = (e: E, off: number) => (e as Fact).org?.[1] === off ? (e as Fact).org![0] : e.k === 'fld' && e.n === `f_${hex(off)}` && e.o.k !== 'ix' ? real(e.o) : e.k === 'var' && e.slot !== undefined && e.slot < 0 && this.arrays.has(e.slot - off) ? { k: 'var', n: `var_${hex(-(e.slot - off))}`, slot: e.slot - off } as E : undefined;
     let d: E | undefined; const rest: Term[] = [];
     const many = ts.t.filter(q => q.f.length).length > 1;
     // of several plain parts, the data pointer is the one read from a description of an array
@@ -601,7 +605,7 @@ export class NReader extends Reader {
     const e = this.lv(a, sz, false, sz === 4 && t === 'I4' ? '' : t)!;
     const { b, c } = a.k === 'i' ? { b: undefined, c: 1 } : split(a as E);
     if (b && c === 0 && sz === 4 && e.k !== 'bad') (e as Fact).ptr = b.k === 'adr' ? b.e : b; // it may turn out to be the table of an object
-    if (sz === 4 && e.k !== 'bad') { const z = e as E & { me?: number; ga?: number }; const head = e.k === 'fld' && e.n === 'f_C' && e.o.k !== 'ix'; if (head) (e as Fact).sure = true; if (e.k === 'fld' && e.o.k !== 'ix' && /^f_(1[048C]|2[048C]|3[048C])$/.test(e.n)) (e as Fact).org = [e.o, parseInt(e.n.slice(2), 16)]; const D = head ? (e as Extract<E, { k: 'fld' }>).o : z.me !== undefined && this.own?.fixed.has(z.me - 0xc) ? this.mine(z.me - 0xc, '') : z.ga !== undefined && this.P.fixedAt.has(z.ga - 0xc) ? this.global(z.ga - 0xc, '') : undefined; if (D && e.k === 'var') (e as Fact).sure = true; if (D) (e as Fact).pv = D; }
+    if (sz === 4 && e.k !== 'bad') { const z = e as E & { me?: number; ga?: number }; const head = e.k === 'fld' && e.n === 'f_C' && e.o.k !== 'ix'; if (head) (e as Fact).sure = true; if (e.k === 'fld' && e.o.k !== 'ix' && /^f_(1[048C]|2[048C]|3[048C])$/.test(e.n)) (e as Fact).org = [real(e.o), parseInt(e.n.slice(2), 16)]; const D = head ? real((e as Extract<E, { k: 'fld' }>).o) : z.me !== undefined && this.own?.fixed.has(z.me - 0xc) ? this.mine(z.me - 0xc, '') : z.ga !== undefined && this.P.fixedAt.has(z.ga - 0xc) ? this.global(z.ga - 0xc, '') : undefined; if (D && e.k === 'var') (e as Fact).sure = true; if (D) (e as Fact).pv = D; }
     return e;
   }
   writable(a: number): boolean { const s = this.img.sectionOf(a); return !s || !!(s.characteristics & 0x80000000); }
@@ -612,7 +616,8 @@ export class NReader extends Reader {
     if (p?.k === 'adr' && p.e.k === 'ix' && this.simple(p.e.a)) { const n = this.elem(p.e.a); if (n && off % n === 0) return { ...p.e, i: [off ? sum(p.e.i[0], I(off / n)) : p.e.i[0], ...p.e.i.slice(1)], t }; }
     // in a standard module the first argument stands where the object of a form would
     if (p?.k === 'var' && p.slot === 8 && !this.isObj) return { k: 'fld', o: p, n: `f_${hex(off)}`, t };
-    return super.at(p, off, t);
+    const r = super.at(p, off, t), c = p?.k === 'adr' && !off ? (p.e as { cls?: string }).cls : undefined;
+    return c && r.k === 'fld' && r.n === 'f_0' ? { ...r, cls: c } as E : r;
   }
   get(o: Operand, t?: Ty): X {
     if (o.t === 'i') return I(o.sz === 4 ? o.v! | 0 : o.sz === 2 ? (o.v! << 16) >> 16 : (o.v! << 24) >> 24, o.sz === 4 ? 'I4' : o.sz === 2 ? 'I2' : 'UI1');
@@ -626,8 +631,8 @@ export class NReader extends Reader {
   /** Before storage is written: values still waiting that read it are put aside. */
   guard(d: E | undefined) {
     if (d?.k === 'var' && d.slot !== undefined) this.fr.delete(d.slot); else if (d && d.k !== 'mem') { const r = root(d); if (r) for (const x of [...this.fr.keys()]) if (`var_${hex(-x)}` === r) this.fr.delete(x); }
-    if (d) for (const [x, q] of [...this.tabSlot]) if (q.ptr && some(q.ptr, y => clash(y, d)) || q.pv && some(q.pv, y => clash(y, d)) || q.org && some(q.org[0], y => clash(y, d))) this.tabSlot.delete(x);
-    if (d) for (const r of REGS) { const v = this.regs[r] as Fact | undefined; if (v?.ptr && some(v.ptr, x => clash(x, d))) delete v.ptr; if (v?.pv && some(v.pv, x => clash(x, d))) delete v.pv; if (v?.org && some(v.org[0], x => clash(x, d))) delete v.org; }
+    if (d) for (const [x, q] of [...this.tabSlot]) if (q.ptr && some(q.ptr, y => clash(y, d)) || q.pv && some(q.pv, y => clash(y, d)) || q.org && some(q.org[0], y => clash(y, d)) || q.as && some(q.as, y => clash(y, d))) this.tabSlot.delete(x);
+    if (d) for (const r of REGS) { const v = this.regs[r] as Fact | undefined; if (v?.ptr && some(v.ptr, x => clash(x, d))) delete v.ptr; if (v?.pv && some(v.pv, x => clash(x, d))) delete v.pv; if (v?.org && some(v.org[0], x => clash(x, d))) delete v.org; if (v?.as && some(v.as, x => clash(x, d))) delete v.as; }
     const hits = (e: E): boolean => !d ? some(e, x => x.k === 'fld' || x.k === 'ix' || x.k === 'var' && x.slot === undefined || x.k === 'var' && x.slot! > 8 && x.slot! < 4000 && this.byref.has(x.slot!)) : some(e, x => clash(x, d));
     const done = new Map<string, E>();
     const keep = (v: X | undefined): X | undefined => {
@@ -1079,7 +1084,7 @@ export class NReader extends Reader {
     this.raw();
     const g = this.f.guard.get(i.va), at = this.argp, low = this.floor;
     // the arguments that wait are the arguments of this call
-    this.st = []; for (let x = at; x < low; x += 4) this.st.push({ e: I(0), n: 1 });
+    this.st = []; for (let x = low - 4; x >= at; x -= 4) { const me = this; this.st.push({ get e() { const v = me.stk.get(x); return v ? me.plain(v, true) : me.bad(`an argument of the call at ${hex(i.va)} is missing`); }, n: 1 }); }
     this.done({ k: 'hr' });
     const obj = this.val(o);
     this.callAt = i.va;

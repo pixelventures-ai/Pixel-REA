@@ -262,11 +262,13 @@ export class Tracer {
     // x Mod 2^n: and x, 800000nn ; jns over ; dec x ; or x, FFFFFFmm ; inc x
     for (const b of f.blocks.values()) {
       if (b.end !== 'cond' || b.ins[b.ins.length - 1].mn !== 'jns') continue;
-      const n = f.blocks.get(b.succ[1]), a = b.ins[b.ins.length - 2], [d, o, u] = n?.ins ?? [];
+      // other instructions may stand between, as long as they leave the register and the flags alone
+      let q = b.ins.length - 2; const reg = f.blocks.get(b.succ[1])?.ins[0]?.ops[0]; while (q > 0 && b.ins[q].mn === 'mov' && reg?.t === 'r' && !b.ins[q].ops.some(x => [x.r, x.base, x.idx].some(z => z && R32[z] === R32[reg.r!]))) q--;
+      const n = f.blocks.get(b.succ[1]), a = b.ins[q], [d, o, u] = n?.ins ?? [];
       if (!n || !a || a.mn !== 'and' || a.ops[1].t !== 'i' || !(n.ins.length === 3 || n.ins.length === 4 && n.ins[3].mn === 'jmp') || d.mn !== 'dec' || o.mn !== 'or' || u.mn !== 'inc' || n.succ[0] !== b.succ[0]) continue;
       const sz = a.ops[0].sz, top = sz === 2 ? 0x8000 : 0x80000000, k = (a.ops[1].v! - top) + 1;
       if (k < 2 || k & (k - 1) || [d, o, u].some(i => i.ops[0].r !== a.ops[0].r)) continue;
-      b.ins.splice(b.ins.length - 2, 2, { ...a, mn: 'modp', ops: [a.ops[0], { ...a.ops[1], v: k }] });
+      b.ins.pop(); b.ins.splice(q, 1, { ...a, mn: 'modp', ops: [a.ops[0], { ...a.ops[1], v: k }] });
       b.succ = [b.succ[0]]; b.end = 'fall';
     }
     // only what can still be reached

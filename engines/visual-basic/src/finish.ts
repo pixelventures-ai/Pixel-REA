@@ -59,6 +59,10 @@ export function finish(L: Lifted, n: NReader) {
   loops(L);
   plainArgs(L, n);
   arrays(L);
+  // the compiler's own notes about an array (where its data stands, where its bounds begin), written down and not needed any more
+  const read = new Set<number>();
+  for (const b of L.blocks) { for (const s of b.s) { const f = (e: E) => walk(e, x => { if (x.k === 'var' && x.slot !== undefined) read.add(x.slot); }); if (s.k === 'set') { f(s.e); if (s.d.k !== 'var') f(s.d); } else if (s.k === 'do') f(s.e); else if (s.k === 'raw') s.a.forEach(f); } each(b, e => e); const t = b.t; for (const e of t.k === 'if' ? [t.c] : t.k === 'on' ? [t.e] : t.k === 'for' ? [t.ctr, ...t.a] : []) walk(e, x => { if (x.k === 'var' && x.slot !== undefined) read.add(x.slot); }); }
+  for (const b of L.blocks) b.s = b.s.filter(s => !(s.k === 'set' && s.d.k === 'var' && s.d.slot !== undefined && s.d.slot < 0 && !read.has(s.d.slot) && s.e.k === 'fld' && ((s.e as { sure?: boolean }).sure || (s.e as { org?: unknown }).org) && /^f_(C|1[048C]|2[048C])$/.test(s.e.n)));
   // anything made for this reader only must not reach the text
   for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'call' && x.f[0] === '@' || x.k === 'var' && x.n[0] === '@' && x.n !== '@Global' || x.k === 'w' && x.v[0] === '@') { const w = `a value (${x.k === 'call' ? x.f : x.k === 'var' ? x.n : (x as { v: string }).v}) could not be put into words`; if (!L.why.includes(w)) L.why.push(w); } }); return e; });
   // a value that is read must have been given somewhere
