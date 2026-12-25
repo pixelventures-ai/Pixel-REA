@@ -370,8 +370,12 @@ class G:
             z.append(x)
         return tuple(z)
     def draw(g,t):
-        """(x, y)-(x2, y2), colour, BF : the points and the values, in order"""
-        r=[]; i=0; t=[x for x in t if x!=('w','step')]
+        """(x, y)-(x2, y2), colour, BF : the points and the values in order, then how they were written"""
+        r=[]; i=0; how=[]; k=[n for n,x in enumerate(t) if x==('w','step')]
+        dash=next((n for n,x in enumerate(t) if x==('o','-') and (n==0 or t[n-1]==('o',')')) and n+1<len(t) and t[n+1] in(('o','('),('w','step'))),None)
+        if dash==0: how.append(('s','%no first point'))
+        for n in k: how.append(('s','%step second' if dash is not None and n>dash else '%step first'))
+        t=[x for x in t if x!=('w','step')]
         def group(i):
             d=0
             for q in range(i,len(t)):
@@ -382,7 +386,8 @@ class G:
             if t[i]==('o','-'): i+=1; continue
             q=group(i); r+=[g.parse(y) for y in commas(t[i+1:q])]; i=q+1
         r+=[g.parse(y) if y else ('miss',) for y in commas(t[i+1:])] if i<len(t) else []
-        return tuple(x for x in r if x[0]!='id' or x[1] not in('b','bf'))
+        how+=[('s','%'+x[1]) for x in r if x[0]=='id' and x[1] in('b','bf')]
+        return tuple(x for x in r if x[0]!='id' or x[1] not in('b','bf'))+tuple(how)
 def commas(t):
     r=[]; cur=[]; d=0
     for x in t:

@@ -137,7 +137,7 @@ export abstract class Reader {
       m.pars.forEach((q, k) => {
         const L = libType(q.t);
         const v = L.dw === 1 ? this.pop() : this.take(4 * L.dw)[0];
-        if (k === m!.pars!.length - 1 && L.out && (m!.g === 'get' || this.isOut(v))) { ret = v; rt2 = L.ty; rc = L.cls; } else a.push(this.arg(this.strip(v)));
+        if (k === m!.pars!.length - 1 && L.out && (m!.g === 'get' || this.isOut(v))) { ret = v; rt2 = L.ty; rc = L.cls; } else a.push(this.arg(this.strip(L.out ? v : this.as(v, L.ty))));
       });
       if (m.g === 'let' || m.g === 'set') { const v = a.pop()!; return void this.set({ k: 'mem', o: deref, n: m.n, a, g: 'get', t: libType(m.pars[m.pars.length - 1].t).ty }, v, { obj: m.g === 'set' }); }
       const x: E = { k: 'mem', o: deref, n: m.n, a, g: m.g === 'get' ? 'get' : 'call', t: rt2, cls: rc };
@@ -159,6 +159,8 @@ export abstract class Reader {
   arg(e: E): E { return e.k === 'adr' && e.e.k === 'var' && !(e.e.slot !== undefined && this.sure.has(e.e.slot)) ? e : this.val(e); }
   /** Conversions the compiler adds only to hand a value over. */
   strip(e: E): E { return e; }
+  /** A number read as the type it is handed over as. P-code already holds the number itself. */
+  as(e: E, t: Ty): E { void t; return e; }
 
   give(d: E, e: E) {
     if (d.k === 'adr') { if (d.e.k === 'var' && d.e.slot !== undefined && d.e.slot < 0) this.given.add(d.e.slot); this.classOf(d.e, e); this.set(d.e, e, { obj: e.t === 'Obj' }); } else this.bad(`the result of a call at ${hex(this.va)} goes to an unknown place`);

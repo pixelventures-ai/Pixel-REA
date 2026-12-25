@@ -24,7 +24,7 @@ export type E =
   | { k: 'bad'; why: string; t?: Ty };
 
 export type S =
-  | { k: 'set'; d: E; e: E; obj?: boolean; va: number; tmp?: boolean; word?: string; whole?: boolean }
+  | { k: 'set'; d: E; e: E; obj?: boolean; va: number; tmp?: boolean; word?: string; whole?: boolean; dbl?: boolean }
   | { k: 'do'; e: E; va: number; to?: number }
   | { k: 'raw'; t: string; a: E[]; va: number; end?: boolean } // a statement with its own form: Print #, ReDim, On Error
   | { k: 'free'; slots: number[]; va: number }
@@ -47,6 +47,8 @@ export interface Block { id: number; s: S[]; t: T; exits?: boolean }
 
 export const I = (v: number, t: Ty = 'I4'): E => ({ k: 'i', v, t });
 export const F = (v: number, t: Ty = 'R8'): E => ({ k: 'f', v, t });
+/** Four bytes read as a Single. */
+export const FLT = (bits: number): E => { const d = new DataView(new ArrayBuffer(4)); d.setInt32(0, bits | 0, true); return F(d.getFloat32(0, true), 'R4'); };
 export const STR = (v: string): E => ({ k: 's', v });
 export const W = (v: string): E => ({ k: 'w', v });
 export const BAD = (why: string): E => ({ k: 'bad', why });
@@ -176,10 +178,21 @@ export function trim(a: E[]): E[] { let n = a.length; while (n && a[n - 1].k ===
 function args(a: E[]): string { const t = trim(a); return t.length ? `(${t.map(x => show(x)).join(', ')})` : ''; }
 
 /** A call written as a statement: no brackets round the arguments. */
+/** Line, Circle and PSet have a syntax of their own; the first argument says which parts the source gave. */
+function drawing(e: Extract<E, { k: 'mem' }>): string | undefined {
+  const f = e.a[0], at = (x: E, y: E) => `(${show(x)}, ${show(y)})`, who = `${show(e.o, 20)}.${e.n} `;
+  if (f?.k !== 'i') return undefined;
+  if (e.n === 'Line' && e.a.length === 6 && !(f.v & ~0x2e)) return `${who}${f.v & 4 ? at(e.a[1], e.a[2]) : ''}-${f.v & 8 ? 'Step' : ''}${at(e.a[3], e.a[4])}${f.v & 2 ? ', ' + show(e.a[5]) : f.v & 0x20 ? ', ' : ''}${f.v & 0x20 ? ', BF' : ''}`;
+  const none = (x: E) => x.k === 'miss' || (x.k === 'i' || x.k === 'f') && x.v === 0;
+  if (e.n === 'Circle' && e.a.length === 8 && !(f.v & ~2) && e.a.slice(5).every(none)) return `${who}${at(e.a[1], e.a[2])}, ${show(e.a[3])}${f.v & 2 ? ', ' + show(e.a[4]) : ''}`;
+  if (e.n === 'PSet' && e.a.length === 4 && !(f.v & ~2)) return `${who}${at(e.a[1], e.a[2])}${f.v & 2 ? ', ' + show(e.a[3]) : ''}`;
+  return undefined;
+}
 export function asStatement(e: E): string {
   if (e.k === 'adr') return asStatement(e.e);
   if (e.k === 'call' && /^RaiseEvent /.test(e.f)) return show(e);
   if (e.k === 'call') { const t = trim(e.a); return e.f + (t.length ? ' ' + t.map(x => show(x)).join(', ') : ''); }
+  const pic = e.k === 'mem' ? drawing(e) : undefined; if (pic) return pic;
   if (e.k === 'mem') { const t = trim(e.a); return `${e.o.k === 'var' && e.o.n === '@Global' ? '' : show(e.o, 20) + '.'}${e.n}` + (t.length ? ' ' + t.map(x => show(x)).join(', ') : ''); }
   return `Call ${show(e)}`;
 }

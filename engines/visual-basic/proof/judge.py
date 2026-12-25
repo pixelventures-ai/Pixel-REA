@@ -137,6 +137,7 @@ class Pair:
             return s.u(x[1],y[1],T) and all(s.u(p if p[0]=='to' else ('to',('n',s.src.env.get('base',0)),p),q,T) for p,q in zip(x[2],y[2]))
         if a[0]=='stmt' and b[0]=='stmt': return a[1].split()==b[1].split() and len(a[2])==len(b[2]) and all(s.u(x,y,T) if x!=('miss',) else y==('miss',) for x,y in zip(a[2],b[2]))
         if a[0]=='print' and b[0]=='print': return s.u(a[1],b[1],T) and len(a[2])==len(b[2]) and all(x==y if x[0]=='sep' else s.u(x,y,T) for x,y in zip(a[2],b[2]))
+        if a[0]=='draw' and b[0]=='draw': return a[2]==b[2] and s.u(a[1],b[1],T) and len(a[3])==len(b[3]) and all(s.u(x,y,T) for x,y in zip(a[3],b[3]))
         if a[0]=='draw':
             if b[0]=='do' and b[1][0]=='call':
                 f=b[1][1]; o,n=(f[1],f[2]) if f[0]=='mem' else (('id','me'),f[1])

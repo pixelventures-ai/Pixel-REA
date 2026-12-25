@@ -22,7 +22,7 @@ class Eq:
     trace=False
     def __init__(s,src,rec,notes,decl):
         s.A,s.B=src,rec; rec.whole={m.group(1).lower() for l in rec.L for m in re.finditer(r'(?i)\b(var_[0-9a-f]+)\.f_',l)}; s.notes=notes; s.decl=decl; s.phi={}; s.bind={}; s.back={}; s.fields={}; s.inc={}; s.n=0; s.assume=set()
-        s.until=time.process_time()+LIMIT; s.joinA=joins(src); s.joinB=joins(rec)
+        s.A.own=getattr(s.A,'own',set()); s.A.set=touched(s.A); s.until=time.process_time()+LIMIT; s.joinA=joins(src); s.joinB=joins(rec)
     def note(s,x): s.notes[x]=s.notes.get(x,0)+1
     # ---- values ------------------------------------------------------------------------------------------
     def shared(s,rec,k):
@@ -156,6 +156,14 @@ class Eq:
         if s.n%64==0 and time.process_time()>s.until: raise Slow()
         if d>120: return False
         if a==b and not unknown(b): return True
+        if a[0]=='all' and b[0]=='all': return a[1]==b[1] and len(a[2])==len(b[2]) and s.bag([(x,1) for x in a[2]],[(x,1) for x in b[2]],d+1)
+        if d==0 and (a[0] in('bin','not','conv') or b[0] in('bin','not','conv')):
+            x,y=plain(a),plain(b)
+            if (x!=a or y!=b) and (truth(a) or truth(b) or x[0]=='all' or y[0]=='all'):
+                o=s.save()
+                if s.eq(x,y,1): return True
+                s.load(o)
+        if b[0]=='bin' and b[1]=='+' and a[0]=='sum': b=fold([(b[2],1),(b[3],1)] if b[3][0]!='n' else [(b[2],1)],b[3][1] if b[3][0]=='n' else 0)
         while a[0]=='conv' and not (b[0]=='conv'): a=a[2]
         while b[0]=='conv' and not (a[0]=='conv'): b=b[2]
         if a[0]=='conv' and b[0]=='conv': return s.eq(a[2],b[2],d+1)
@@ -175,6 +183,7 @@ class Eq:
             if k=='part' and m=='out': return s.part(a,b)
             if k=='in' and m=='nm': return a[1]==b[1]
             if k=='nm' and m=='in': return False
+            if k=='in' and b in(('n',0),('s',''),('nul',)) and a[1] in s.A.own and a[1] not in s.A.set: s.note('a variable that is never filled'); return True
             if m=='in' and k=='n' and a[1]==0: s.note('zero'); return False
             return False
         if k=='n' and m=='n': return close(a[1],b[1])
@@ -382,6 +391,10 @@ class Eq:
                     s.match(sa,sb,ea,eb)
                     z=opposite(x); t=(a,b)
                     lx,lz=s.like(x,y),s.like(z,y)
+                    if lx and lz: # both are possible: is one of them the same already?
+                        o=s.save()
+                        if s.eq(z,y) and not(s.load(o) or s.eq(x,y)): lx=0
+                        s.load(o)
                     if lx and lx>=lz: s.obl.append((x,y,lambda t=t:f'condition: source {tell(t[0])}  recovered {tell(t[1])}')); w=0
                     elif lz: s.obl.append((z,y,lambda t=t:f'condition: source {tell(t[0])}  recovered {tell(t[1])}')); w=1
                     else:
@@ -426,6 +439,8 @@ class Eq:
         """could these two conditions be the same one? the values are settled when all ways are known"""
         return s.like(x,y)==2
     def like(s,x,y):
+        x,y=plain(x),plain(y)
+        if x[0]=='all' or y[0]=='all': return 2 if x[0]==y[0] and x[1]==y[1] and len(x[2])==len(y[2]) else 0
         def c(v):
             while v[0]=='conv': v=v[2]
             if v[0]=='not' : return ('not',)+c(v[1])
@@ -574,7 +589,38 @@ class Eq:
         wb={k:v for k,v in eb.items() if s.shared(True,k) and k!=s.B.name and v!=('in',k)}
         s.obl.append((('left',tuple(sorted(wa.items(),key=repr))),('left',tuple(sorted(wb.items(),key=repr))),'the shared variables it writes are different')) if wa or wb else None
 
-def truth(x): return x[0]=='not' and truth(x[1]) or x[0]=='bin' and (x[1] in NEG or x[1] in('and','or') and truth(x[2]) and truth(x[3]))
+YESNO={'isnull','isnumeric','isdate','isempty','isarray','isobject','iserror','ismissing','eof'}
+def truth(x): return x[0]=='not' and truth(x[1]) or x[0]=='bin' and (x[1] in NEG or x[1] in('and','or') and truth(x[2]) and truth(x[3])) or x[0]=='call' and x[1][0]=='nm' and x[1][1] in YESNO
+def plain(x,neg=False):
+    """a condition without Not in front of a comparison, and with And/Or as one flat list"""
+    while x[0]=='conv' and x[1]!='cbyte': x=x[2]
+    if x==('nm','true'): x=('n',-1)
+    if x==('nm','false'): x=('n',0)
+    if x[0]=='not': return plain(x[1],not neg)
+    if x[0]=='bin' and x[1] in('=','<>'):
+        l,q=x[2],x[3]
+        if l in(('n',0),('n',-1),('nm','true'),('nm','false')): l,q=q,l
+        if q==('nm','true'): q=('n',-1)
+        if q==('nm','false'): q=('n',0)
+        if truth(l) and q in(('n',0),('n',-1)): return plain(l,neg!=((q[1]==0)==(x[1]=='=')))
+    if x[0]=='bin' and x[1] in('and','or') and truth(x[2]) and truth(x[3]):
+        op=x[1] if not neg else 'or' if x[1]=='and' else 'and'; l=[]
+        for y in(plain(x[2],neg),plain(x[3],neg)): l+=list(y[2]) if y[0]=='all' and y[1]==op else [y]
+        return ('all',op,tuple(l))
+    if x[0]=='bin' and x[1] in NEG and neg: return ('bin',NEG[x[1]])+x[2:]
+    return ('not',x) if neg else x
+def touched(g):
+    """names the routine gives a value, or hands to someone who might"""
+    r=set()
+    def names(e):
+        if isinstance(e,tuple):
+            if e[:1]==('id',): r.add(e[1])
+            for x in e: names(x)
+    for x,_ in g.n:
+        if x[0]=='s' and x[1][0] in('let','set','lset'): names(x[1][1]); names(x[1][2]) if '(' in str(x[1][2]) and 'call' in str(x[1][2]) else None
+        elif x[0]=='s' and not(x[1][0]=='do'): names(x[1])
+        elif x[0] in('for','each'): names(x[1])
+    return r
 def opposite(x):
     if x[0]=='not': return x[1]
     if x[0]=='bin' and x[1] in NEG: return ('bin',NEG[x[1]])+x[2:]

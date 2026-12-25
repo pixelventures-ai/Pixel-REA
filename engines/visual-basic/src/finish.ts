@@ -81,7 +81,7 @@ function plainArgs(L: Lifted, n: NReader) {
     const d = s.d.k === 'fld' ? s.d.o : s.d; if (isArg(d)) written.add(d.slot!);
   }
   // a value that is always one of the arguments themselves
-  const ref = new Set([...from].filter(([k, v]) => !record.has(k) && v.every(e => isArg(e) && !record.has(e.slot!) && !written.has(e.slot!))).map(([k]) => k));
+  const ref = new Set([...from].map(([k, v]) => [k, v.map(e => (e.k === 'adr' ? e.e : e))] as const).filter(([k, v]) => !record.has(k) && v.every(e => isArg(e) && !record.has(e.slot!) && !written.has(e.slot!))).map(([k]) => k));
   for (const b of L.blocks) each(b, e => map(e, x => (x.k === 'fld' && x.n === 'f_0' && (isArg(x.o) && !record.has(x.o.slot!) || isWeb(x.o) && ref.has(x.o.slot!)) ? { ...x.o, t: x.t || x.o.t } as E : undefined)));
 }
 

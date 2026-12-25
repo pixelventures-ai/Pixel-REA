@@ -88,7 +88,8 @@ export class Program {
     const nd = img.u16(at), feat = img.u16(at + 2), size = img.u32(at + 4);
     if (!nd || nd > 60 || !(feat & 0x10) || !size || size > 0x100000 || img.u32(at + 8) || img.u32(at + 12) || !img.isMapped(at + 16 + 8 * nd - 1)) return undefined;
     const dims = Array.from({ length: nd }, (_, k) => ({ n: img.u32(at + 16 + 8 * k), lb: img.i32(at + 20 + 8 * k) })).reverse(); // the last dimension stands first
-    if (dims.some(d => !d.n || d.n > 0x7fffffff)) return undefined;
+    // what no array can be: bounds outside a Long, or more bytes than a program can hold
+    if (dims.some(d => !d.n || d.n > 0x7fffffff || d.lb + d.n - 1 > 0x7fffffff) || dims.reduce((x, d) => x * d.n, size) > 0x7fffffff) return undefined;
     const vt = feat & 0x80 && img.isMapped(at + 19 + 8 * nd) ? VT[img.u16(at + 16 + 8 * nd)] ?? '' : '';
     return { size, vt, dims };
   }
@@ -350,6 +351,7 @@ const KNOWN_CLASS: Record<string, string> = {
 
 /** Words a library type is written with -> width on the stack and type. */
 export function libType(t: string): { ty: Ty; out: boolean; dw: number; cls?: string } {
+  t = t.replace(/\?$/, ''); // may be left out
   const out = /\*$/.test(t);
   const b = t.replace(/\*+$/, '');
   const stars = t.length - b.length;
