@@ -1,6 +1,6 @@
 ---
 name: pixel-rea
-description: Reads compiled programs that have no source code (Windows .exe and .dll, .NET, Java, PowerBuilder, FoxPro, Linux, Mac) and explains how they work. Use for "decompile this", "what does this exe or dll do", old software whose vendor is gone, finding where a program calculates something, or checking an old program for weaknesses. Not for websites, Electron or Android apps, or code whose source is at hand.
+description: Reads compiled programs that have no source code (Windows .exe and .dll, .NET, Java, Visual Basic, PowerBuilder, FoxPro, Linux, Mac) and explains how they work. Use for "decompile this", "what does this exe or dll do", old software whose vendor is gone, finding where a program calculates something, or checking an old program for weaknesses. Not for websites, Electron or Android apps, or code whose source is at hand.
 ---
 
 # Pixel-REA
@@ -11,6 +11,7 @@ One command, `pixel-rea`, picks the right engine for the file and always prints 
 |---|---|---|
 | .NET | ILSpy | C# source files, close to the original |
 | Java (JAR, WAR, EAR, class) | Vineflower | Java source files, close to the original |
+| Visual Basic 5 and 6 (.exe, .dll, .ocx) | vbread, in the Pixel-REA repo | Visual Basic source for each form, module and class, with the design of the forms |
 | PowerBuilder (.pbd, .exe, .pbl) | pbread, in the Pixel-REA repo | PowerScript for each window, menu and object, with its controls, and the SQL inside DataWindows |
 | FoxPro (.app, .exe, .fxp, .scx, .vcx, .frx, .mnx) | FoxLift | FoxPro source for each program, and forms, classes, reports and menus as text |
 | Windows, Linux, Mac | zword in seconds, then Ghidra for what zword could not finish | C-like text, one file per function |
@@ -44,6 +45,30 @@ entry with its engine and state. Use grep there rather than reading pieces one b
 - **"THE MAKER'S OWN SOURCE is inside"** means real source was left in the file. Read that first, and check it matches.
 - Comments, and in Java most names of local variables, are gone for good. The logic is not.
 - `fill` and `ask` do not apply.
+
+## Visual Basic 5 and 6
+
+- **`open` says how it was compiled, and that decides how far to trust the text.** P-code comes back almost exactly: in
+  tests 98.8 percent of routines did the same as their source. Machine code is a strong draft: 67 to 80 percent proved, most
+  gaps are marked, but perhaps one routine in twenty is wrong without a mark.
+- So for machine code, **check every routine you rely on with `show OBJECT.ROUTINE --both`**, which prints its instructions
+  under it. Read the calls, constants and jumps against the text. Runtime calls name themselves (`__vbaStrCmp`, `rtcMidCharVar`).
+- `show` takes an object, `Object.routine` (`frmLogin.cmdOK_Click`), or `Object.design` for the controls and their settings.
+- Event handlers, public routines, controls and public variables keep their names. The rest was never in the file:
+
+| In the text | Is |
+|---|---|
+| `Module1_routine4` | A private routine, or any routine of a module: the fourth one in that part |
+| `var_2C`, `t1`, `r1` | Variables of the routine (`r1` and `t1` may be the compiler's own) |
+| `arg_8` | An argument of a routine without a name |
+| `m_38`, `Module1.g_38` | A private variable of the form or class, or of that module |
+| `.f_4` | The field 4 bytes into a record. Records are often shown as separate variables standing next to each other |
+| `.Member_2C`, `.DispID_5` | A member of an outside library (a database, a file object, an extra control), by position |
+
+- `INCOMPLETE` lines at the top of a routine say what is missing. The rest of that routine is usually right, but treat it as a draft.
+- Constants appear as their values. A `Select Case` in machine code may come back as a row of `If`s in another order.
+- `fill` and `ask` do not apply. A program that loads the Visual Basic runtime "but carries no Visual Basic header" was
+  packed or is not Visual Basic: it goes the Windows way instead.
 
 ## PowerBuilder and FoxPro
 

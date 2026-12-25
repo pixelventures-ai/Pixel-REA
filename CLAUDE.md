@@ -27,8 +27,8 @@ After that, the `pixel-rea` skill works from any folder on this Mac, in Claude C
 - **Do not defeat licence checks, dongles or commercial protectors.** Say what you found and stop.
 - **Never present an INCOMPLETE answer as the truth.** Say which engine an answer came from when it matters.
 - **Do not edit REA, Ghidra, zword, ILSpy, Vineflower or FoxLift.** They are pinned, separate programs. That is what keeps
-  upkeep low. The PowerBuilder reader in `engines/powerbuilder` is the one engine kept here. After any change to it, run
-  `engines/powerbuilder/proof/run.py` (its README says how) and do not push if it reports a new wrong path.
+  upkeep low. Two engines are kept here: the PowerBuilder reader (`engines/powerbuilder`) and the Visual Basic reader
+  (`engines/visual-basic`). After any change to one, run its `proof/run.py` (its README says how), and do not push if the result got worse.
 - **Keep this repository private.** `engines/powerbuilder` holds tables that came from PowerBuilder's own runtime.
 - Work on `main`. After a change to the tool: `./check.sh` must pass, then commit and push, add a worklog entry
   (`docs/worklog/`), and rewrite HANDOFF.md.
@@ -44,9 +44,11 @@ After that, the `pixel-rea` skill works from any folder on this Mac, in Claude C
 | [install.sh](install.sh) | Sets up a Mac from nothing; the pinned versions and checksums are at the top |
 | [check.sh](check.sh), [tests/](tests/) | Proof that it works on this Mac |
 | [engines/powerbuilder/](engines/powerbuilder/README.md) | The PowerBuilder reader, and the proof that it is right |
+| [engines/visual-basic/](engines/visual-basic/README.md) | The Visual Basic 5 and 6 reader, and the proof of how right it is |
 | [engines/rea/](engines/rea/) | The lock file for the exact REA release |
 | [AGENTS.md](AGENTS.md) | Points other AI tools at this file |
 | [docs/engine-tests-2026-12-24.md](docs/engine-tests-2026-12-24.md) | The measurements behind the design |
 | [docs/engine-tests-dotnet-java-2026-12-24.md](docs/engine-tests-dotnet-java-2026-12-24.md) | The same for .NET and Java |
 | [docs/engine-tests-powerbuilder-foxpro-2026-12-24.md](docs/engine-tests-powerbuilder-foxpro-2026-12-24.md) | The same for PowerBuilder and FoxPro |
+| [docs/engine-tests-visual-basic-2026-12-25.md](docs/engine-tests-visual-basic-2026-12-25.md) | The same for Visual Basic 5 and 6 |
 | [docs/worklog/](docs/worklog/INDEX.md) | What was done and why |

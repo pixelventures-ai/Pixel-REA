@@ -6,6 +6,7 @@ Reads old compiled programs that have no source code, and picks the right engine
 |---|---|---|
 | .NET | ILSpy | C# source files, close to the original |
 | Java | Vineflower | Java source files, close to the original |
+| Visual Basic 5 and 6 | vbread (in this repository) | Visual Basic source for each form, module and class. Nearly exact for P-code; a strong draft for machine code |
 | PowerBuilder | pbread (in this repository) | PowerScript for every window and object, and the SQL in DataWindows |
 | FoxPro | FoxLift | FoxPro source, and forms, classes, reports and menus as text |
 | Windows, Linux, Mac | zword in seconds, then Ghidra (through REA) for what zword could not finish | C-like text for each function |

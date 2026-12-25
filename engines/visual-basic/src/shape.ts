@@ -146,7 +146,8 @@ class Shaper {
     switch (t.k) {
       case 'go': r.push(...go(t.to, f1)); break;
       case 'if': {
-        if (t.t === t.f) { r.push(...go(t.t, f1)); break; }
+        // a test with nothing behind it, such as an empty Case: it changes nothing, but it was in the program
+        if (t.t === t.f) { r.push({ k: 'if', c: t.c, a: [], e: [], id: n }, ...go(t.t, f1)); break; }
         // both ways lead to blocks of their own: keep the shorter way out first
         const a = go(t.t, f1), e = go(t.f, f1);
         if (!a.length) { r.push({ k: 'if', c: negate(t.c), a: e, e: [], id: n }); break; }
@@ -226,7 +227,7 @@ export function same(nodes: N[], by: Map<number, Block>, entry: number, extra: n
   const got = new Map<number, string>();
   const want = (b: Block): string => {
     const t = b.t, f = (x: number) => String(final(x));
-    switch (t.k) { case 'go': return f(t.to); case 'if': return t.t === t.f ? f(t.t) : f(t.t) + '|' + f(t.f); case 'for': return 'for' + f(t.body) + '|' + f(t.out); case 'next': return 'next' + f(t.body); case 'on': return 'on' + t.to.map(f) + '|' + f(t.f); case 'gosub': return 'gs' + f(t.to) + '|' + f(t.f); case 'ret': return String(RET); case 'res': return 'res' + t.t + (t.to ?? ''); default: return t.k; }
+    switch (t.k) { case 'go': return f(t.to); case 'if': return f(t.t) + '|' + f(t.f); case 'for': return 'for' + f(t.body) + '|' + f(t.out); case 'next': return 'next' + f(t.body); case 'on': return 'on' + t.to.map(f) + '|' + f(t.f); case 'gosub': return 'gs' + f(t.to) + '|' + f(t.f); case 'ret': return String(RET); case 'res': return 'res' + t.t + (t.to ?? ''); default: return t.k; }
   };
   const final = (x: number): number => { const s = new Set<number>(); while (by.has(x) && !s.has(x)) { s.add(x); const b = by.get(x)!; if (b.s.length || b.t.k !== 'go') return x; x = b.t.to; } return x; };
   const first = new Map<N[], Map<number, number>>(); void first;

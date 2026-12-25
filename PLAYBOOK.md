@@ -26,7 +26,8 @@ prove the result behaves the same. Decompiling is the quick part. Finding the ri
 | Protected (VMProtect, Themida) | Stop. Tell Ahmed |
 | .NET | `open` gives C# source. Do it from the install folder, so its other DLLs are beside it. Web sites: open each DLL in `bin`; the `.aspx` pages are already readable |
 | Java | `open` gives Java source. For a WAR or EAR, then open the vendor's own archives it lists |
-| Visual Basic 5 or 6 | Expect gaps. The database, screens and reports may tell more than the code |
+| Visual Basic, compiled to p-code | `open` gives nearly the original source. Open its own DLL and OCX files too |
+| Visual Basic, compiled to machine code | `open` gives a strong draft. Check each routine that matters with `show --both`, and prove it on the running program |
 | PowerBuilder | Open the `.exe`, then every `.pbd` it names, from the install folder. Ask for the `.pbl` files too: they are the source |
 | PowerBuilder compiled to machine code | Hard. Ask whether any `.pbd` or `.pbl` files exist before promising anything |
 | FoxPro | Open the `.exe` or `.app`: it holds every program and form |
@@ -43,7 +44,7 @@ Write down the SHA-256 that `open` stores in the case folder, so there is never 
 Do **not** read functions in address order, and do **not** hand hundreds to an AI at once: it runs out of room and starts
 inventing. Start from something real and walk outward.
 
-For .NET, Java, PowerBuilder and FoxPro this is quick: `find`, `show`, then ordinary reading of source. The steps below are for the rest.
+For .NET, Java, Visual Basic, PowerBuilder and FoxPro this is quick: `find`, `show`, then ordinary reading of source. The steps below are for the rest.
 
 1. Pick an anchor the client can see: an error message, a report title, a table name, a file name, a menu label.
 2. `pixel-rea find FILE "that text"` lists the functions that use it. Run `fill` first on 32-bit Windows: before that,
@@ -58,7 +59,7 @@ For .NET, Java, PowerBuilder and FoxPro this is quick: `find`, `show`, then ordi
 ## 4. Understand them
 
 - `pixel-rea show` one function at a time, lowest-level first. Give it a plain name, then use that name in its callers.
-- For anything that decides money, access or safety: `show --both`. For .NET and Java that adds the raw instructions; for
+- For anything that decides money, access or safety: `show --both`. For .NET, Java and Visual Basic that adds the raw instructions; for
   Windows, Linux and Mac programs it adds the second engine, and `ask FILE instructions-at 0xADDRESS` settles a
   disagreement. PowerBuilder and FoxPro have one reader each: test the running program instead.
 - Do not tell a subagent the answer you expect. It will find it whether or not it is there.

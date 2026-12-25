@@ -71,6 +71,7 @@ export function finish(L: Lifted, n: NReader) {
   trueFalse(L, n.proc);
   loops(L);
   plainArgs(L, n);
+  elements(L, n);
   arrays(L);
   // the compiler's own notes about an array (where its data stands, where its bounds begin), written down and not needed any more
   const read = new Set<number>();
@@ -171,6 +172,34 @@ function bounds(e: E): E {
       return name(r);
     }) };
   });
+}
+
+/** A register that holds the place of one element: written as that element, as long as nothing on the way there changes which one it is. */
+function elements(L: Lifted, n: NReader) {
+  type V = Extract<E, { k: 'var' }>;
+  const web = (x: E): x is V => x.k === 'var' && x.slot !== undefined && x.slot > 5000 && x.slot < 6000;
+  const def = new Map<string, { b: Block; s: Extract<S, { k: 'set' }> }[]>(), by = new Map(L.blocks.map(b => [b.id, b]));
+  for (const b of L.blocks) for (const s of b.s) if (s.k === 'set' && web(s.d)) (def.get(s.d.n) ?? def.set(s.d.n, []).get(s.d.n)!).push({ b, s });
+  const next = (b: Block): Block[] => { const r: number[] = []; for (const [k, v] of Object.entries(b.t)) if (['to', 't', 'f', 'body', 'out'].includes(k)) r.push(...[v].flat().filter((x): x is number => typeof x === 'number')); return r.map(x => by.get(x)).filter(x => !!x); };
+  for (const [name, list] of def) {
+    const { b: home, s } = list[0], place = s.e.k === 'adr' && s.e.e.k === 'ix' ? s.e : undefined;
+    if (!place) continue;
+    const users = L.blocks.filter(b => { let u = false; each(b, e => { walk(e, x => { if (x.k === 'fld' && x.o.k === 'var' && x.o.n === name) u = true; }); return e; }); return u; });
+    if (!users.length) continue;
+    let ok = list.length === 1;
+    const reads = new Set<string>(); walk(place.e, x => { if (x.k === 'var') reads.add(x.n); });
+    const spoils = (q: S) => q.k === 'set' && q.d.k === 'var' && reads.has(q.d.n) || q.k === 'raw' && /^ReDim|^Erase/.test(q.t) && q.a.some(a => a.k === 'var' && reads.has(a.n));
+    if (ok) {
+      const after = new Set<Block>(), st = next(home); while (st.length) { const b = st.pop()!; if (b === home || after.has(b)) continue; after.add(b); st.push(...next(b)); }
+      const back = new Map<Block, Block[]>(); for (const b of L.blocks) for (const z of next(b)) (back.get(z) ?? back.set(z, []).get(z)!).push(b);
+      const before = new Set<Block>(), up = [...users]; while (up.length) { const b = up.pop()!; if (b === home || before.has(b)) continue; before.add(b); up.push(...(back.get(b) ?? [])); }
+      if ([...after].some(b => before.has(b) && b.s.some(spoils)) || home.s.slice(home.s.indexOf(s) + 1).some(spoils)) ok = false;
+    }
+    if (!ok) { L.why.push(`${name} holds a place in an array while the index may change`); continue; }
+    for (const b of L.blocks) each(b, e => map(e, x => (x.k === 'fld' && /^f_/.test(x.n) && x.o.k === 'var' && x.o.n === name ? n.at(place, parseInt(x.n.slice(2), 16), x.t) : undefined)));
+    let left = 0; for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'var' && x.n === name) left++; }); return e; });
+    if (left === 1) home.s = home.s.filter(q => q !== s && !(q.k === 'set' && q.d.k === 'var' && q.d.n === name));
+  }
 }
 
 /** A register that only ever holds an array is written as that array. */

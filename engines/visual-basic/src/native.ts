@@ -268,10 +268,10 @@ export class NReader extends Reader {
           if (bad.has(r) || !ps.length || roots.includes(id)) continue;
           const vs = ps.filter(q => this.ends.has(q)).map(q => this.ends.get(q)![r]);
           if (vs.length && vs.every(v => v && key(v) === key(vs[0])) && this.steady(vs[0]!)) e[r] = vs[0];
-          else if (vs.length && !(this.looseF.get(id)?.has(r))) { const fact = this.shared(vs); if (fact) { tabs.set(r, fact); if (vs.length < ps.length) took.push([id, r]); } }
+          else if (vs.length) { const fact = this.only(id, r, this.shared(vs)); if (fact) { tabs.set(r, fact); if (vs.length < ps.length) took.push([id, r]); } }
         }
         const from = ps.filter(q => this.slotEnd.has(q)).map(q => this.slotEnd.get(q)!); this.tabIn = new Map();
-        if (from.length && !roots.includes(id)) for (const x of from[0].keys()) { if (this.looseF.get(id)?.has(x)) continue; const f = this.shared(from.map(m => m.get(x) as X | undefined)); if (f) { this.tabIn.set(x, f); if (from.length < ps.length) took.push([id, x]); } }
+        if (from.length && !roots.includes(id)) for (const x of from[0].keys()) { const f = this.only(id, x, this.shared(from.map(m => m.get(x) as X | undefined))); if (f) { this.tabIn.set(x, f); if (from.length < ps.length) took.push([id, x]); } }
         this.enter.set(id, e); this.tabs = tabs; this.given_.set(id, [tabs, this.tabIn]);
         result.push(this.block(b, { ...e }, ps));
       }
@@ -280,7 +280,8 @@ export class NReader extends Reader {
       for (const [id, x] of took) {
         const [tabs, slots] = this.given_.get(id)!, had = typeof x === 'string' ? tabs.get(x) : slots.get(x);
         const now = this.shared((pred.get(id) ?? []).map(q => (typeof x === 'string' ? this.ends.get(q)?.[x] : this.slotEnd.get(q)?.get(x) as X | undefined)));
-        if (told(now) !== told(had)) { (this.looseF.get(id) ?? this.looseF.set(id, new Set()).get(id)!).add(x); changed = true; }
+        // what does not hold on every way in is given up; the rest stays
+        for (const k of ['ptr', 'pv', 'org', 'as', 'cls', 'sure'] as const) if (had?.[k] && told({ [k]: now?.[k] }) !== told({ [k]: had[k] })) { (this.looseF.get(id) ?? this.looseF.set(id, new Set()).get(id)!).add(`${x}:${k}`); changed = true; }
       }
       if (!changed) break;
       if (round === 29) this.bad('its registers could not be followed');
@@ -320,11 +321,11 @@ export class NReader extends Reader {
     const top = Math.max(-0x100000, ...[...this.freed, ...this.outs].filter(g => g < 0));
     const all = new Set<number>(); for (const b of result) for (const s of b.s) if (s.k === 'set' && s.d.k === 'var' && s.d.slot !== undefined && s.d.slot < top) all.add(s.d.slot);
     for (const g of all) { this.temps.add(g); if (!this.taken.has(g)) this.sure.add(g); }
-    if (this.isObj && !f.framed && !this.hiddenRet && this.proc.isFunc === undefined && this.proc.kind !== 'event' && f.argBytes >= 8) {
-      const last = 4 + f.argBytes; let put = 0, read = 0;
+    if (this.isObj && !this.hiddenRet && this.proc.isFunc === undefined && this.proc.kind !== 'event' && f.argBytes >= 8) {
+      const last = 4 + f.argBytes; let put = 0, read = 0, late = !f.framed;
       const count = (e: E, d: boolean) => { if (d && (e.k === 'var' && e.slot === last || e.k === 'fld' && e.n === 'f_0' && e.o.k === 'var' && e.o.slot === last)) { put++; return; } walk(e, x => { if (x.k === 'var' && x.slot === last) read++; }); };
-      for (const b of result) { for (const s of b.s) if (s.k === 'set') { count(s.d, true); count(s.e, false); } else if (s.k === 'do') count(s.e, false); else if (s.k === 'raw') s.a.forEach(e => count(e, false)); if (b.t.k === 'if') count(b.t.c, false); else if (b.t.k === 'on') count(b.t.e, false); }
-      if (put && !read) this.w.hidden.set(this.proc.key, true);
+      for (const b of result) { for (const s of b.s) if (s.k === 'set') { const n = put; count(s.d, true); if (put > n && f.framed) { if (f.blocks.get(b.id)?.leaving) late = true; else if (!(b.id === f.entry && s.e.k === 'i' && s.e.v === 0)) read++; } count(s.e, false); } else if (s.k === 'do') count(s.e, false); else if (s.k === 'raw') s.a.forEach(e => count(e, false)); if (b.t.k === 'if') count(b.t.c, false); else if (b.t.k === 'on') count(b.t.e, false); }
+      if (put && !read && late) this.w.hidden.set(this.proc.key, true);
     }
     { const m = new Map<number, Ty>(), from = this.isObj ? 0xc : 8; for (const [o, t] of this.types) if (o >= from && o < 4000 && t) m.set((o - from) / 4, t); this.w.takes.set(this.proc.key, m); }
     if (this.result !== undefined) { this.temps.delete(this.result); this.sure.delete(this.result); } // what the caller gets is never a helper
@@ -369,7 +370,7 @@ export class NReader extends Reader {
     if (b.succ.length) for (const [x, v] of [...this.stk]) if (x >= this.esp && x < this.low && many && v.k !== 'sp' && v.k !== 'imp') { const d = { k: 'var', n: `s${hex(-x)}`, slot: 6000 - x } as E, e = this.plain(v, true); if (e.k === 'adr') wait.set(x, e); else { this.temps.add(6000 - x); this.out.push({ k: 'set', d, e, va: this.va }); wait.set(x, { ...d, ...((v as Fact).ptr ? { ptr: (v as Fact).ptr } : {}) } as E); } } else if (x >= this.esp && x < this.low && (v.k === 'sp' || v.k === 'imp' || v.k === 'i' || this.steady(v))) wait.set(x, v); else if (x >= this.esp && x < this.low) { const e = this.plain(v, true), tt = { ...this.tmp(e.t), cls: (e as { cls?: string }).cls, ...((v as { ptr?: E }).ptr ? { ptr: (v as { ptr?: E }).ptr } : {}) } as E; if (e.k === 'adr') { wait.set(x, e); continue; } this.out.push({ k: 'set', d: tt, e, va: this.va }); wait.set(x, tt); }
     this.waits.set(b.id, wait);
     if (this.fp.length && b.end !== 'ret') { if (many) this.fp = this.fp.map((e, k) => { const d = { k: 'var', n: `f${k + 1}`, slot: 6500 + k, t: 'R8' } as E; this.temps.add(6500 + k); if (show(d) !== show(e)) this.out.push({ k: 'set', d, e, va: this.va }); return d; }); if (b.succ.length) this.fpEnd.set(b.id, [...this.fp]); } else this.fpEnd.delete(b.id);
-    for (const r of REGS) if (this.regs[r] === undefined && !this.gone.has(r)) this.ends.get(b.id)![r] = { k: 'var', n: `@${r}@${b.id}`, slot: 4000 } as E;
+    for (const r of REGS) if (this.regs[r] === undefined && !this.gone.has(r)) this.ends.get(b.id)![r] = { k: 'var', n: `@${r}@${b.id}`, slot: 4000, ...(this.tabs.get(r) ?? {}) } as E; // passed along untouched, with all that is known about it
     this.gone.clear();
     if (!this.isFunc) while (this.out.length && false) this.out.pop();
     return { id: b.id, s: this.out, t };
@@ -436,7 +437,12 @@ export class NReader extends Reader {
     if (kind(vs[0]) && vs.every(v => kind(v) === kind(vs[0]))) f.cls = kind(vs[0]);
     return none(f) && !f.cls ? undefined : f;
   }
-  looseF = new Map<number, Set<string | number>>(); slotEnd = new Map<number, Map<number, Fact>>(); tabIn = new Map<number, Fact>(); given_ = new Map<number, [Map<string, Fact>, Map<number, Fact>]>();
+  private only(id: number, x: string | number, f: (Fact & { cls?: string }) | undefined): (Fact & { cls?: string }) | undefined {
+    const no = this.looseF.get(id); if (!f || !no) return f;
+    const r = { ...f }; for (const k of ['ptr', 'pv', 'org', 'as', 'cls', 'sure'] as const) if (no.has(`${x}:${k}`)) delete r[k];
+    return none(r) && !r.cls ? undefined : r;
+  }
+  looseF = new Map<number, Set<string>>(); slotEnd = new Map<number, Map<number, Fact>>(); tabIn = new Map<number, Fact>(); given_ = new Map<number, [Map<string, Fact>, Map<number, Fact>]>();
   tabs = new Map<string, Fact>();
   /** A value as VB writes it: addresses become the storage they name, numbers that are texts become texts. */
   plain(v: X, arg = false): E {
@@ -533,7 +539,7 @@ export class NReader extends Reader {
       ix.push(e ?? I(0));
     }
     const arr = this.val(d), el: E = { k: 'ix', a: arr, i: ix.reverse(), t };
-    if (field || !this.simple(d) && this.recs.has(show(arr))) { this.recs.add(show(arr)); return { k: 'fld', o: el, n: `f_${hex(field)}`, t }; }
+    if (field || !this.simple(d) && this.recs.has(show(arr))) { if (!this.simple(d)) this.recs.add(show(arr)); return { k: 'fld', o: el, n: `f_${hex(field)}`, t }; }
     field = 0; return el;
   }
   /** The shape of an array of fixed size. */
@@ -565,7 +571,7 @@ export class NReader extends Reader {
     });
     const i = ix.map((e, j) => (!e ? I(add[j]) : add[j] ? BIN(add[j] < 0 ? '-' : '+', e, I(Math.abs(add[j])), 'I4') : e));
     const arr = this.val(d), el: E = { k: 'ix', a: arr, i, t };
-    if (field || !q.vt && this.recs.has(show(arr))) { this.recs.add(show(arr)); return { k: 'fld', o: el, n: `f_${hex(field)}`, t }; }
+    if (field || !q.vt && this.recs.has(show(arr))) { if (!q.vt) this.recs.add(show(arr)); return { k: 'fld', o: el, n: `f_${hex(field)}`, t }; }
     return el;
   }
   /** A variable that is counted with somewhere in the routine is an index, not a pointer. */
@@ -643,8 +649,8 @@ export class NReader extends Reader {
   /** Before storage is written: values still waiting that read it are put aside. */
   guard(d: E | undefined) {
     if (d?.k === 'var' && d.slot !== undefined) this.fr.delete(d.slot); else if (d && d.k !== 'mem') { const r = root(d); if (r) for (const x of [...this.fr.keys()]) if (`var_${hex(-x)}` === r) this.fr.delete(x); }
-    if (d) for (const [x, q] of [...this.tabSlot]) if (q.ptr && some(q.ptr, y => clash(y, d)) || q.pv && some(q.pv, y => clash(y, d)) || q.org && some(q.org[0], y => clash(y, d)) || q.as && some(q.as, y => clash(y, d))) this.tabSlot.delete(x);
-    if (d) for (const r of REGS) { const v = this.regs[r] as Fact | undefined; if (v?.ptr && some(v.ptr, x => clash(x, d))) delete v.ptr; if (v?.pv && some(v.pv, x => clash(x, d))) delete v.pv; if (v?.org && some(v.org[0], x => clash(x, d))) delete v.org; if (v?.as && some(v.as, x => clash(x, d))) delete v.as; }
+    if (d) for (const [x, q] of [...this.tabSlot]) if (q.ptr && some(q.ptr, y => clash(y, d)) || q.pv && some(q.pv, y => moves(y, d)) || q.org && some(q.org[0], y => moves(y, d)) || q.as && some(q.as, y => moves(y, d))) this.tabSlot.delete(x);
+    if (d) for (const r of REGS) { const v = this.regs[r] as Fact | undefined; if (v?.ptr && some(v.ptr, x => clash(x, d))) delete v.ptr; if (v?.pv && some(v.pv, x => moves(x, d))) delete v.pv; if (v?.org && some(v.org[0], x => moves(x, d))) delete v.org; if (v?.as && some(v.as, x => moves(x, d))) delete v.as; }
     const hits = (e: E): boolean => !d ? some(e, x => x.k === 'fld' || x.k === 'ix' || x.k === 'var' && x.slot === undefined || x.k === 'var' && x.slot! > 8 && x.slot! < 4000 && this.byref.has(x.slot!)) : some(e, x => clash(x, d));
     const done = new Map<string, E>();
     const keep = (v: X | undefined): X | undefined => {
@@ -1279,7 +1285,7 @@ export class NReader extends Reader {
     if (r === 'VarIndexStore' || r === 'VarIndexStoreObj') { const a = V(this.raw()), c = this.raw(), ix: E[] = []; const v = this.take(16)[0]; if (c.k === 'i') for (let k = 0; k < c.v; k++) ix.push(this.take(16)[0]); this.set({ k: 'ix', a, i: ix, t: 'Var' }, v, { obj: /Obj$/.test(r) }); this.done(); return fin(); }
     if (r === 'RaiseEvent') { this.raw(); const id = this.raw(), c = this.raw(), a: E[] = []; if (c.k === 'i') for (let k = 0; k < c.v; k++) a.push(this.take(16)[0]); this.guard(undefined); this.out.push({ k: 'do', e: CALL(`RaiseEvent Event${id.k === 'i' ? id.v : '?'}`, a.reverse()), va: this.va }); this.done(); return fin(); }
     if ((m = /^(Var|Cy)For(Init|Next)$/.exec(r)) || (m = /^(ForEach|NextEach|ExitEach)(Ary|CollObj|Coll|CollVar|CollAd|Var)$/.exec(r))) { this.loop(r); return fin(); }
-    if (r === 'VarPtr') { const x = this.pop(); pure(CALL(x.k === 'adr' ? 'VarPtr' : x.t === 'Obj' ? 'ObjPtr' : 'StrPtr', [this.val(x)], 'I4')); return fin(); }
+    if (r === 'VarPtr') { const x = this.pop(); const el = x.k !== 'adr' && facts(x).pv ? this.lv(x, 4, true) : undefined; pure(CALL(x.k === 'adr' || el ? 'VarPtr' : x.t === 'Obj' ? 'ObjPtr' : 'StrPtr', [el ?? this.val(x)], 'I4')); return fin(); }
     if (r === 'Chkstk') { if (eax?.k === 'i') { const first = this.bid === this.f.entry && this.cur.ins.findIndex(x => x.mn === 'call') === this.cur.ins.indexOf(i); this.esp -= eax.v; if (first) this.low = this.esp; } this.argp = this.esp; this.done(); return; }
     if (r.startsWith('rtc') || r === 'rtDecFromVar') { this.rtc(r, start); return fin(); }
     this.bad(`the helper ${n} at ${hex(i.va)} is not understood`);
@@ -1404,6 +1410,8 @@ function merge(t: Term[]): Term[] { const m = new Map<string, Term>(); for (cons
 function gcd(a: number[]): number { let g = 0; for (let x of a) { x = Math.abs(x); while (x) [g, x] = [x, g % x]; } return g || 1; }
 /** base + constant */
 function split(a: E): { b?: E; c: number } { const t = terms(a); if (!t || t.t.length !== 1 || t.t[0].c !== 1 || t.t[0].f.length !== 1) return { c: 0 }; return { b: t.t[0].f[0], c: t.k }; }
+/** Does writing d make the variable x hold another array or object? Writing into an element or a field does not. */
+const moves = (x: E, d: E): boolean => x.k === 'var' && d.k === 'var' && x.n === d.n;
 /** Could writing d change what x reads? */
 function clash(x: E, d: E): boolean {
   if (x.k === 'var' && d.k === 'var') return x.n === d.n;
