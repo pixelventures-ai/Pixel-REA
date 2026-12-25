@@ -25,6 +25,13 @@ interface Fact { ptr?: E; pv?: E; sure?: boolean; org?: [E, number] }
 const facts = (v: unknown): Fact => { const f = v as Fact | undefined, r: Fact = {}; if (f?.ptr) r.ptr = f.ptr; if (f?.pv) { r.pv = f.pv; r.sure = f.sure; } if (f?.org) r.org = f.org; return r; };
 const none = (f: Fact) => !f.ptr && !f.pv && !f.org;
 type X = E | { k: 'sp'; x: number; t?: Ty } | { k: 'imp'; n: string; t?: Ty } | { k: 'fsw'; a?: E; b?: E; t?: Ty } | { k: 'b1'; c: E; t?: Ty } | { k: 'hr'; t?: Ty };
+type Half = Extract<E, { k: 'call' }>;
+const isHalf = (e: E): e is Half => e.k === 'call' && (e.f === '@lo' || e.f === '@hi');
+type Raw = Extract<E, { k: 'bin' }>;
+const RAW = (e: E): E => ({ k: 'bin', op: '@raw', l: e, r: I(0), t: 'Cy' });
+const isRaw = (e: E): e is Raw => e.k === 'bin' && e.op === '@raw';
+/** x * 10000 is x as Currency stands on the number stack. */
+const asRaw = (e: E): E => (e.k === 'bin' && e.op === '*' && (e.r.k === 'f' || e.r.k === 'i') && e.r.v === 10000 ? isRaw(e.l) ? e.l : RAW(e.l) : e);
 const BYTES: Record<string, number> = { UI1: 1, I2: 2, Bool: 2, I4: 4, R4: 4, Str: 4, Obj: 4, R8: 8, Cy: 8, Date: 8, Var: 16 };
 const REGS = ['eax', 'ecx', 'edx', 'ebx', 'esi', 'edi', 'ebp'];
 type Fl = { k: 'cmp'; a: E; b: E } | { k: 'test'; a: E; b: E } | { k: 'res'; e: E } | { k: 'neg'; e: E } | { k: 'fp'; a: E; b: E; mask: number } | { k: 'none' } | { k: 'hr' };
@@ -186,8 +193,18 @@ export class NReader extends Reader {
     }
     return t;
   }
+  private lentAt(x: number): boolean { for (const b of this.f.blocks.values()) for (const i of b.ins) if (i.mn === 'lea' && i.ops[1].disp === x && !i.ops[1].idx) return true; return false; }
   /** Every place on the frame that is written, and how. */
   private scan() {
+    // a variable written in one piece and read byte by byte: which byte is which would be lost in the text
+    const put = new Map<number, number>(), got = new Set<number>();
+    for (const b of this.f.blocks.values()) for (const i of b.ins) i.ops.forEach((o, k) => {
+      if (o.t !== 'm' || o.idx || R32[o.base ?? ''] !== 'ebp' && R32[o.base ?? ''] !== 'esp' || R32[o.base!] === 'ebp' && !this.ebp || R32[o.base!] === 'esp' && i.mn !== 'mov') return;
+      const x = o.disp ?? 0, key = R32[o.base!] === 'esp' ? x + 0x100000 : x;
+      if (R32[o.base!] === 'ebp' && x >= 0) return;
+      if (k === 0 && /^mov$/.test(i.mn)) put.set(key, Math.max(put.get(key) ?? 0, o.sz || 4)); else if ((o.sz || 4) < 4 && i.mn !== 'lea') got.add(key);
+    });
+    if ([...got].some(x => !put.has(x) && [1, 2, 3].some(k => (put.get(x - k) ?? 0) === 4 && !this.lentAt(x)))) this.bad('a variable is written whole and read in parts');
     for (const b of this.f.blocks.values()) for (const i of b.ins) {
       const o = i.ops[0];
       if (i.mn === 'lea' && this.ebp && R32[i.ops[1].base ?? ''] === 'ebp' && !i.ops[1].idx) this.lent.add(i.ops[1].disp ?? 0);
@@ -298,7 +315,7 @@ export class NReader extends Reader {
       const last = 4 + f.argBytes; let put = 0, read = 0;
       const count = (e: E, d: boolean) => { if (d && (e.k === 'var' && e.slot === last || e.k === 'fld' && e.n === 'f_0' && e.o.k === 'var' && e.o.slot === last)) { put++; return; } walk(e, x => { if (x.k === 'var' && x.slot === last) read++; }); };
       for (const b of result) { for (const s of b.s) if (s.k === 'set') { count(s.d, true); count(s.e, false); } else if (s.k === 'do') count(s.e, false); else if (s.k === 'raw') s.a.forEach(e => count(e, false)); if (b.t.k === 'if') count(b.t.c, false); else if (b.t.k === 'on') count(b.t.e, false); }
-      if (put && !read && this.byref.has(last)) this.w.hidden.set(this.proc.key, true);
+      if (put && !read) this.w.hidden.set(this.proc.key, true);
     }
     { const m = new Map<number, Ty>(), from = this.isObj ? 0xc : 8; for (const [o, t] of this.types) if (o >= from && o < 4000 && t) m.set((o - from) / 4, t); this.w.takes.set(this.proc.key, m); }
     if (this.result !== undefined) { this.temps.delete(this.result); this.sure.delete(this.result); } // what the caller gets is never a helper
@@ -327,6 +344,8 @@ export class NReader extends Reader {
       this.va = i.va;
       try { this.step(i, entry); } catch (e) { this.bad(`${i.mn} at ${hex(i.va)}: ${(e as Error).message}`); }
     }
+    for (const [x] of this.halfs.filter(h => !h[1])) if (!this.halfs.some(h => h[1] && h[0] === x)) this.bad('one half of a Currency number is stored alone');
+    this.halfs = [];
     const last = b.ins[b.ins.length - 1];
     if (b.end === 'cond') t = { k: 'if', c: this.cond(last.mn.slice(1)), t: b.succ[0], f: b.succ[1] };
     else if (b.end === 'table') t = this.jumpTable(b, last);
@@ -591,6 +610,8 @@ export class NReader extends Reader {
   at(p: E | undefined, off: number, t: Ty): E {
     // a few bytes further on from an element of plain values: another element
     if (p?.k === 'adr' && p.e.k === 'ix' && this.simple(p.e.a)) { const n = this.elem(p.e.a); if (n && off % n === 0) return { ...p.e, i: [off ? sum(p.e.i[0], I(off / n)) : p.e.i[0], ...p.e.i.slice(1)], t }; }
+    // in a standard module the first argument stands where the object of a form would
+    if (p?.k === 'var' && p.slot === 8 && !this.isObj) return { k: 'fld', o: p, n: `f_${hex(off)}`, t };
     return super.at(p, off, t);
   }
   get(o: Operand, t?: Ty): X {
@@ -613,6 +634,7 @@ export class NReader extends Reader {
       if (!v || v.k === 'sp' || v.k === 'imp' || v.k === 'fsw' || v.k === 'hr') return v;
       const e = v.k === 'b1' ? v.c : v;
       if (e.k === 'i' || e.k === 'f' || e.k === 's' || e.k === 'w' || !hits(e.k === 'adr' ? { k: 'w', v: '' } : e)) return v;
+      if (isHalf(e)) return { ...e, a: [keep(e.a[0]) as E] };
       const k = show(e) + (e.t ?? ''); let t = done.get(k);
       const fact = facts(v);
       if (!t) { t = { ...this.tmp(e.t), cls: (e as { cls?: string }).cls } as E; done.set(k, t); this.out.push({ k: 'set', d: t, e, va: this.va }); }
@@ -630,7 +652,7 @@ export class NReader extends Reader {
     if (d.k === 'var' && d.slot !== undefined && e.t && d.slot < 5000 && !this.types.get(d.slot)) this.types.set(d.slot, e.t);
     this.out.push({ k: 'set', d, e, va: this.va, ...x });
     // whoever still holds the value now reads the variable
-    if (e.k !== 'i' && e.k !== 'f' && e.k !== 's' && e.k !== 'w' && e.k !== 'var') { const k = show(e); for (const r of REGS) { const v = this.regs[r]; if (v && v.k !== 'sp' && v.k !== 'imp' && v.k !== 'fsw' && v.k !== 'hr' && v.k !== 'b1' && v.k === e.k && show(v) === k) this.regs[r] = { ...d, t: e.t || d.t } as E; } }
+    if (e.k !== 'i' && e.k !== 'f' && e.k !== 's' && e.k !== 'w' && e.k !== 'var') { const k = show(e); for (const r of REGS) { const v = this.regs[r]; if (v && v.k !== 'sp' && v.k !== 'imp' && v.k !== 'fsw' && v.k !== 'hr' && v.k !== 'b1') { if (isHalf(v) && show(v.a[0]) === k) this.regs[r] = { ...v, a: [{ ...d, t: 'Cy' } as E] }; else if (v.k === e.k && show(v) === k) this.regs[r] = { ...d, t: e.t || d.t } as E; } } }
   }
   store(o: Operand, v: X, t: Ty, entry: boolean) {
     if (o.seg === 'fs') return;
@@ -642,13 +664,16 @@ export class NReader extends Reader {
       if (a.x === 8 && this.isObj) return;
       if (entry && v.k === 'i' && v.v === 0 && !this.out.some(s => s.k !== 'line')) return; // variables start at zero anyway
     }
-    let e = this.plain(v, true); if (sz === 1 && e.k === 'i' && e.v < 0) e = I(e.v & 255, 'UI1');
+    let e = this.plain(v, true);
+    if (isHalf(e)) { this.halfs.push([show(e.a[0]), e.f === '@lo']); if (e.f === '@hi') return; e = e.a[0]; t = 'Cy'; }
+    if (sz === 1 && e.k === 'i' && e.v < 0) e = I(e.v & 255, 'UI1');
     const d = this.lv(a, sz, false, t && !(sz === 4 && t === 'I4') ? t : e.t === 'Obj' || e.t === 'Str' || e.t === 'R4' ? e.t : '')!;
     if (d.k === 'var' && d.n === this.proc.name && d.slot === undefined) { this.retStore(e, a, sz); return; }
     if (d.k === 'fld' && d.o.k === 'var' && d.o.n === this.proc.name && d.o.slot === undefined) return this.retPart(e, parseInt(d.n.slice(2), 16), sz);
     if (sz === 4 && e.k === 'i' && this.halves(d, e.v | 0)) { if (a.k === 'sp') { this.fr.delete(a.x); this.tabSlot.delete(a.x); } return; }
     this.set(d, d.t === 'R4' ? this.as(e, 'R4') : e, { obj: e.t === 'Obj' });
     if (a.k === 'sp') { const f = facts(v); if (!none(f) && sz === 4) this.tabSlot.set(a.x, f); else this.tabSlot.delete(a.x); }
+    if (a.k === 'sp' && sz === 4 && (e as { cls?: string }).cls && e.t === 'Obj') this.classes.set(a.x, (e as { cls: string }).cls);
     if (a.k === 'sp' && a.x < 0) { if (e.k === 'i' && sz === 4) this.fr.set(a.x, e); else this.fr.delete(a.x); }
   }
   /** Where storage begins, as a name and an offset. */
@@ -710,6 +735,7 @@ export class NReader extends Reader {
     if (!a) return this.bad(`an argument of the call at ${hex(this.va)} is missing`);
     if (a.k === 'i' && hi?.k === 'i') { const d = new DataView(new ArrayBuffer(8)); d.setInt32(0, a.v, true); d.setInt32(4, hi.v, true); const c = Number(d.getBigInt64(0, true)) / 10000, f = d.getFloat64(0, true), m = Math.abs(f); return Math.abs(c) > 1e11 && m > 1e-250 && m < 1e250 ? F(f, 'R8') : F(c, 'Cy'); }
     const e = this.plain(a);
+    if (isHalf(e)) return e.f === '@lo' ? e.a[0] : this.bad(`the halves of a number at ${hex(this.va)} are the wrong way round`);
     if (!hi) return e; // written in one piece
     return e.k === 'var' && e.slot !== undefined ? { ...e, t: this.types.get(e.slot) === 'Cy' ? 'Cy' : e.t === 'Cy' ? 'Cy' : 'R8' } : { ...e, t: e.t || 'R8' } as E;
   }
@@ -919,6 +945,7 @@ export class NReader extends Reader {
   }
   rel(op: string, a: E, b: E): E {
     if (a.t === 'Bool' && a.k !== 'i' && b.k === 'i' && (op === '=' || op === '<>')) { if (b.v === 0) return op === '<>' ? a : negate(a); if (b.v === -1) return op === '=' ? a : negate(a); }
+    if (a.t === 'UI1' && b.k === 'i' && b.v < 0 && b.v >= -128) b = I(b.v & 255, 'UI1');
     if (a.t === 'R4' && b.k === 'i') b = this.as(b, 'R4'); else if (b.t === 'R4' && a.k === 'i') a = this.as(a, 'R4');
     return BIN(op, a, b, 'Bool');
   }
@@ -935,13 +962,13 @@ export class NReader extends Reader {
   private fpu(i: Insn, entry: boolean) {
     const mn = i.mn, [p, q] = i.ops, st = (o: Operand) => this.fp.length - 1 - Number(/\d/.exec(o.r!)?.[0] ?? 0);
     const mem = (o: Operand, int: boolean): E => {
-      if (int && o.sz === 8) { const e = this.num(this.load(o, 'Cy')); return e.k === 'var' ? { k: 'bin', op: '@raw', l: e, r: I(0), t: 'Cy' } : { k: 'bin', op: '@raw', l: e, r: I(0), t: 'Cy' }; }
+      if (int && o.sz === 8) return RAW(this.num(this.load(o, 'Cy')));
       return this.num(this.load(o, int ? (o.sz === 2 ? 'I2' : 'I4') : o.sz === 4 ? 'R4' : 'R8'));
     };
     const m = /^f(i?)(add|sub|subr|mul|div|divr)(p?)$/.exec(mn);
     if (m) {
       const op = { add: '+', sub: '-', subr: '-', mul: '*', div: '/', divr: '/' }[m[2] as 'add'], rev = m[2].endsWith('r') && m[2] !== 'subr' ? true : m[2] === 'subr';
-      const make = (a: E, b: E) => (rev ? BIN(op, b, a, 'R8') : BIN(op, a, b, 'R8'));
+      const make = (a: E, b: E) => (rev ? this.scaled(op, b, a) : this.scaled(op, a, b));
       if (p?.t === 'm') { const b = mem(p, !!m[1]), a = this.fpop(); this.fp.push(make(a, b)); return; }
       if (!this.fp.length) this.fp.push(this.fpop());
       const d = p ? st(p) : this.fp.length - 2, s = q ? st(q) : p ? this.fp.length - 1 : this.fp.length - 1;
@@ -962,7 +989,7 @@ export class NReader extends Reader {
         const t: Ty = p.sz === 4 ? 'R4' : 'R8';
         return this.store(p, v.t === 'Cy' || v.t === 'Date' ? v : { ...v, t } as E, t, entry);
       }
-      case 'fistp': case 'fist': { const v = mn === 'fistp' ? this.fpop() : this.fp[this.fp.length - 1]; const t: Ty = p.sz === 2 ? 'I2' : p.sz === 8 ? 'Cy' : 'I4'; return this.store(p, p.sz === 8 ? { ...v, t: 'Cy' } as E : this.conv(t, 'R8', v), t, entry); }
+      case 'fistp': case 'fist': { const v = mn === 'fistp' ? this.fpop() : this.fp[this.fp.length - 1]; const t: Ty = p.sz === 2 ? 'I2' : p.sz === 8 ? 'Cy' : 'I4'; return this.store(p, p.sz === 8 ? this.unscale(v) : this.conv(t, 'R8', v), t, entry); }
       case 'fchs': this.fp.push({ k: 'un', op: '-', e: this.fpop(), t: 'R8' }); return;
       case 'fabs': this.fp.push(CALL('Abs', [this.fpop()], 'R8')); return;
       case 'fsqrt': this.fp.push(CALL('Sqr', [this.fpop()], 'R8')); return;
@@ -971,11 +998,11 @@ export class NReader extends Reader {
         if (!this.fp.length) this.fp.push(this.fpop());
         const o = i.ops[i.ops.length - 1], b = !o ? this.fp[this.fp.length - 2] : o.t === 'm' ? mem(o, mn[1] === 'i') : this.fp[st(o)], a = this.fp[this.fp.length - 1];
         if (!b) return void this.bad(`a number is missing at ${hex(i.va)}`);
-        this.fsw = { k: 'fsw', a, b };
+        const [x, y] = this.level(a, b); this.fsw = { k: 'fsw', a: x, b: y };
         if (mn.endsWith('pp')) { this.fp.pop(); this.fp.pop(); } else if (mn.endsWith('p')) this.fp.pop();
         return;
       }
-      case 'ftst': this.fsw = { k: 'fsw', a: this.fp[this.fp.length - 1], b: F(0) }; return;
+      case 'ftst': { const [x, y] = this.level(this.fp[this.fp.length - 1], F(0)); this.fsw = { k: 'fsw', a: x, b: y }; return; }
       case 'fnstsw': case 'fstsw': this.gone.delete('eax'); this.regs.eax = this.fsw ?? { k: 'fsw' }; this.fsw = undefined; return;
       case 'ffree': this.fp.splice(st(p), 1); return;
       case 'fldln2': case 'fldlg2': case 'fldl2e': case 'fldl2t': this.fp.push({ k: 'w', v: '@' + mn, t: 'R8' }); return;
@@ -988,6 +1015,39 @@ export class NReader extends Reader {
     this.bad(`the instruction ${mn} at ${hex(i.va)} is not understood`);
   }
   fsw?: X;
+  /** Sums, products and quotients with Currency: the factor of 10,000 has to come out even. */
+  private scaled(op: string, a: E, b: E): E {
+    a = asRaw(a); b = asRaw(b);
+    const A = isRaw(a), B = isRaw(b);
+    if (!A && !B) return BIN(op, a, b, 'R8');
+    if (op === '+' || op === '-') {
+      if (A && B) return RAW(BIN(op, a.l, b.l, 'Cy'));
+      if (A && b.k === 'f') return RAW(BIN(op, a.l, F(b.v / 10000, 'Cy'), 'Cy'));
+      if (B && a.k === 'f') return RAW(BIN(op, F(a.v / 10000, 'Cy'), b.l, 'Cy'));
+    }
+    if (op === '*') {
+      if (A && B) return BIN('*', RAW(BIN('*', a.l, b.l, 'Cy')), F(10000), 'R8');
+      const [x, y] = A ? [a, b] : [b as typeof a & { l: E }, a];
+      if (y.k === 'f' && Math.abs(y.v - 0.0001) < 1e-12) return { ...x.l, t: 'Cy' } as E;
+      return RAW(BIN('*', x.l, y, 'Cy'));
+    }
+    if (op === '/') {
+      if (A && B) return BIN('/', a.l, b.l, 'R8');
+      if (A) return b.k === 'f' && b.v === 10000 ? { ...a.l, t: 'Cy' } as E : RAW(BIN('/', a.l, b, 'Cy'));
+    }
+    return this.bad(`the arithmetic with Currency at ${hex(this.va)} is not understood`);
+  }
+  private level(a: E, b: E): [E, E] {
+    a = asRaw(a); b = asRaw(b);
+    if (isRaw(a) && isRaw(b)) return [a.l, b.l];
+    if (isRaw(a) && b.k === 'f') return [a.l, F(b.v / 10000, 'Cy')];
+    if (isRaw(b) && a.k === 'f') return [F(a.v / 10000, 'Cy'), b.l];
+    return [a, b];
+  }
+  private unscale(v: E): E { v = asRaw(v); return isRaw(v) ? { ...v.l, t: 'Cy' } as E : v.k === 'f' ? F(v.v / 10000, 'Cy') : BIN('/', v, F(10000), 'Cy'); }
+  /** Eight bytes come back in two registers. */
+  private inTwo(v: E) { this.regs.eax = CALL('@lo', [v], 'Cy'); this.regs.edx = CALL('@hi', [v], 'Cy'); this.gone.delete('eax'); this.gone.delete('edx'); }
+  halfs: [string, boolean][] = [];
 
   // ---- calls ---------------------------------------------------------------------------------------------------------
 
@@ -1142,7 +1202,7 @@ export class NReader extends Reader {
     if (r === 'CheckType') { this.raw(); this.raw(); this.done(this.bad(`TypeOf at ${hex(i.va)} is not understood`)); return fin(); }
     if (/^(I2I4|UI1I2|UI1I4)$/.test(r)) { const v = this.num(adrOf(ecx)); pure(this.conv(r.startsWith('I2') ? 'I2' : 'UI1', r.endsWith('I4') ? 'I4' : 'I2', v)); return fin(); }
     if ((m = /^(I2|I4)(Sgn|Abs)$/.exec(r))) { pure(CALL(m[2], [this.pop()], m[1] as Ty)); return fin(); }
-    if ((m = /^Fp(I2|I4|UI1|Cy)$/.exec(r))) { const v = this.conv(m[1], 'R8', this.fpop()); this.done(v); if (m[1] === 'Cy') { this.regs.edx = I(0); this.gone.delete('edx'); } return fin(); }
+    if ((m = /^Fp(I2|I4|UI1|Cy)$/.exec(r))) { const v = this.conv(m[1], 'R8', this.fpop()); this.done(v); if (m[1] === 'Cy') this.inTwo(v); return fin(); }
     if ((m = /^R8(Int|Fix)(I2|I4)$/.exec(r))) { const v = this.conv(m[2], 'R8', CALL(m[1], [this.fpop()], 'R8')); pure(v); return fin(); }
     if (r === 'FPInt' || r === 'FPFix') { const v = this.fpop(); this.done(); this.fp.push(CALL(r.slice(2), [v], 'R8')); return fin(); }
     if (r === 'R8Sgn' || r === 'R4Sgn') { pure(CALL('Sgn', [r === 'R8Sgn' ? this.take(8)[0] : this.r4(this.pop(), 'R4')], 'I2')); return fin(); }
@@ -1150,7 +1210,7 @@ export class NReader extends Reader {
     if (r === 'DateR8') { const v = this.take(8)[0]; this.done(); this.fp.push({ ...v, t: 'Date' } as E); return fin(); }
     if (r === 'PowerR8') { const b = this.take(8)[0], e2 = this.take(8)[0]; this.done(); this.fp.push(BIN('^', b, e2, 'R8')); return fin(); }
     if ((m = /^_CI(sin|cos|tan|atan|exp|log|sqrt)$/.exec(r))) { const v = this.fpop(); this.done(); this.fp.push(CALL({ sin: 'Sin', cos: 'Cos', tan: 'Tan', atan: 'Atn', exp: 'Exp', log: 'Log', sqrt: 'Sqr' }[m[1] as 'sin'], [v], 'R8')); return fin(); }
-    if ((m = /^Cy(Add|Sub|Mul|MulI2|Int|Fix|Abs|Sgn|I2|I4|UI1|R8|R4)$/.exec(r))) { const k = m[1]; const a = /^(I2|I4|UI1|R4)$/.test(k) ? this.pop() : this.take(8)[0]; const b = /^(Add|Sub|Mul)$/.test(k) ? this.take(8)[0] : k === 'MulI2' ? this.pop() : undefined; const e: E = b ? BIN({ Add: '+', Sub: '-', Mul: '*', MulI2: '*' }[k as 'Add'], a, b, 'Cy') : /^(I2|I4|UI1|R8|R4)$/.test(k) ? { k: 'call', f: 'CCur', a: [k === 'R4' ? this.r4(a, 'R4') : a], t: 'Cy', cls: 'implicit' } : CALL(k, [a], 'Cy'); this.done(e); this.regs.edx = I(0); this.gone.delete('edx'); return fin(); }
+    if ((m = /^Cy(Add|Sub|Mul|MulI2|Int|Fix|Abs|Sgn|I2|I4|UI1|R8|R4)$/.exec(r))) { const k = m[1]; const a = /^(I2|I4|UI1|R4)$/.test(k) ? this.pop() : this.take(8)[0]; const b = /^(Add|Sub|Mul)$/.test(k) ? this.take(8)[0] : k === 'MulI2' ? this.pop() : undefined; const e: E = b ? BIN({ Add: '+', Sub: '-', Mul: '*', MulI2: '*' }[k as 'Add'], a, b, 'Cy') : /^(I2|I4|UI1|R8|R4)$/.test(k) ? { k: 'call', f: 'CCur', a: [k === 'R4' ? this.r4(a, 'R4') : a], t: 'Cy', cls: 'implicit' } : CALL(k, [a], 'Cy'); this.done(); this.inTwo(e); return fin(); }
     if ((m = /^(I2|I4|UI1|Bool|R8|R4)Cy$/.exec(r))) { const v = this.take(8)[0], e = this.conv(m[1], 'Cy', { ...v, t: 'Cy' } as E); this.done(); if (m[1][0] === 'R') this.fp.push(e); else { this.regs.eax = e; this.gone.delete('eax'); } return fin(); }
     if (r === 'FpCmpCy') { const v = this.take(8)[0]; pure(CALL('@cmp', [this.fpop(), v], 'I4')); return fin(); }
     if (r === '_allmul') { const a = this.take(8)[0], b = this.take(8)[0]; this.done(BIN('*', a, b, 'I4')); return fin(); }

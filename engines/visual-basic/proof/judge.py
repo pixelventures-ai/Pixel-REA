@@ -354,7 +354,7 @@ def compare(vbp,out,res,flat=False):
             except Exception as e: res.append((vbp,k,x[0],'unread','recovered: '+str(e)[:90],notes)); continue
             if flat:
                 import equal
-                gs.vars=shared[k]|shared.get('*',set()); gr.vars={v for v in gs.vars}; gs.name=x[0].lower(); gr.name=ren(y[0].lower(),names); gr.loc=locals_of(y); gs.recs=records(x,types,sizeof,S[k][1])
+                gs.vars=shared[k]|shared.get('*',set()); gr.vars={v for v in gs.vars}; gs.name=x[0].lower(); gr.name=ren(y[0].lower(),names); gs.params=params(x); gr.params=params(y); gr.loc=locals_of(y); gs.recs=records(x,types,sizeof,S[k][1])
                 try: q=equal.Eq(gs,gr,notes,byval); q.maybe='if this is a function' in raw(rec[k],y[2]).lower(); q.run(); res.append((vbp,k,x[0],'same','',notes))
                 except Bad as e: res.append((vbp,k,x[0],'different',str(e),notes))
                 except (RecursionError,equal.Slow): res.append((vbp,k,x[0],'too large','',notes))
@@ -366,6 +366,24 @@ def compare(vbp,out,res,flat=False):
                 res.append((vbp,k,x[0],'same','',notes))
             except Bad as e: res.append((vbp,k,x[0],'different',str(e),notes))
             except RecursionError: res.append((vbp,k,x[0],'unread','too deep',notes))
+def params(x):
+    """the arguments a routine declares: name, handed over by value?"""
+    h=x[2][x[2].find('(')+1:] if '(' in x[2] else ''; r=[]; d=0; cur=''; q=False
+    for c in h:
+        if c=='"': q=not q
+        if not q:
+            if c=='(': d+=1
+            if c==')':
+                if d==0: break
+                d-=1
+            if c==',' and d==0: r.append(cur); cur=''; continue
+        cur+=c
+    if cur.strip(): r.append(cur)
+    o=[]
+    for y in r:
+        m=re.match(r'(?i)\s*(optional\s+)?(byval\s+|byref\s+)?(paramarray\s+)?([a-z_]\w*)',y)
+        if m: o.append((m.group(4).lower(),(m.group(2) or '').strip().lower()=='byval'))
+    return o
 def locals_of(x):
     """names the routine declares itself: they hide functions of the same name"""
     h=x[2][x[2].find('(')+1:] if '(' in x[2] else ''; r={x[0].lower()}|set(re.findall(r'(?i)(?:^|,)\s*(?:optional\s+)?(?:byval\s+|byref\s+)?(?:paramarray\s+)?([a-z_]\w*)',re.sub(r'"[^"]*"|=[^,)]*','',h.lower())))

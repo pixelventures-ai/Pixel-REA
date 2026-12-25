@@ -39,7 +39,7 @@ export abstract class Reader {
     if (o === 8) return { k: 'var', n: this.isObj ? 'Me' : '@module', slot: 8, t: 'Obj', cls: this.own?.o.name };
     for (const [b, size] of this.records) if (o >= b && o < b + size) return { k: 'fld', o: { k: 'var', n: b === this.result ? this.proc.name : `var_${hex(-b)}`, slot: b, t: 'Rec' }, n: `f_${hex(o - b)}`, t };
     if (o === this.result) return { k: 'var', n: this.proc.name, slot: o, t: this.types.get(o) ?? t };
-    const n = this.names.get(o) ?? (o < 0 ? `var_${hex(-o)}` : `arg_${hex(o)}`);
+    const n = this.names.get(o) ?? (o <= 0 ? `var_${hex(-o)}` : `arg_${hex(o)}`);
     if (t && (!this.types.get(o) || this.types.get(o) === 'I4' && t !== 'I4')) this.types.set(o, t);
     return { k: 'var', n, slot: o, t: t || this.types.get(o), cls: this.classes.get(o) };
   }
@@ -63,6 +63,7 @@ export abstract class Reader {
       const z = x as E & { me?: number; ga?: number };
       if (x.k === 'var' && z.me !== undefined && !this.own?.fixed.has(z.me)) return off ? this.mine(z.me + off, t) : { ...x, t: t || x.t } as E;
       if (x.k === 'var' && z.ga !== undefined && !this.P.fixedAt.has(z.ga)) return off ? this.global(z.ga + off, t) : { ...x, t: t || x.t } as E;
+      if (x.k === 'var' && x.slot === undefined && x.n[0] !== '@' && !off && z.me === undefined && z.ga === undefined) return { ...x, t: t || x.t } as E; // a named variable
       if (x.k === 'fld' && /^f_/.test(x.n)) return { k: 'fld', o: x.o, n: `f_${hex(parseInt(x.n.slice(2), 16) + off)}`, t };
       return { k: 'fld', o: x, n: `f_${hex(off)}`, t };
     }

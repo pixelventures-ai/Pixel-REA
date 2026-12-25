@@ -168,6 +168,10 @@ class Eq:
                 o=s.save()
                 if s.eq(x,y,1): return True
                 s.load(o)
+        if b[0]=='bin' and b[1]=='and' and b[3]==('n',255) and not(a[0]=='bin' and a[1]=='and'): # a Byte made wide
+            o=s.save()
+            if s.eq(a,b[2],d+1): s.note('a Byte made wide'); return True
+            s.load(o)
         if b[0]=='bin' and b[1]=='+' and a[0]=='sum': b=fold([(b[2],1),(b[3],1)] if b[3][0]!='n' else [(b[2],1)],b[3][1] if b[3][0]=='n' else 0)
         while a[0]=='conv' and not (b[0]=='conv'): a=a[2]
         while b[0]=='conv' and not (a[0]=='conv'): b=b[2]
@@ -587,6 +591,20 @@ class Eq:
     def leave(s,ea,eb):
         """what the routine leaves behind: its result, and shared variables"""
         ra,rb=ea.get(s.A.name),eb.get(s.B.name)
+        pa,pb=getattr(s.A,'params',[]),getattr(s.B,'params',[])
+        if len(pb)==len(pa)+1 and rb is None and pb[0][0]+'.f_0' in eb: # the result goes where the first argument points
+            rb=eb[pb[0][0]+'.f_0']; pb=pb[1:]
+            if any(k.startswith(s.A.name+'.') for k in ea): # a record, field by field
+                f=lambda e,p: tuple(sorted(((k,v) for k,v in e.items() if k.startswith(p+'.')),key=repr)); s.obl.append((('left',f(ea,s.A.name)),('left',tuple((k,v) for k,v in f(eb,getattr(s.B,'params')[0][0]))),'the record it returns is different')); ra=rb=None
+        if len(pa)==len(pb):
+            for (m,byval),(n,_) in zip(pa,pb):
+                if byval: continue
+                f=lambda e,p: tuple(sorted(((k,v) for k,v in e.items() if k.startswith(p+'.')),key=repr))
+                a,b=ea.get(m),eb.get(n); fa,fb=f(ea,m),f(eb,n)
+                if b is None and not fa and len(fb)==1 and fb[0][0]==n+'.f_0': b=fb[0][1]; fb=()
+                if a is None and b is None and not fa and not fb: continue
+                if fa or fb: s.obl.append((('left',fa),('left',fb),'what it hands back in the record '+m+' is different')); continue
+                s.obl.append((a or ('in',m),b or ('in',n),'what it hands back in '+m+' is different'))
         if rb is None and ra is not None: rb=next((eb[q] for q in('var_88','var_86','var_8c') if q in eb and s.maybe),None); s.note('taken for a Sub: nothing in the program calls it by name')
         if ra is not None or rb is not None:
             if ra is None: ra=('n',0)

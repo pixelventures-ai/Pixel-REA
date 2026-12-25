@@ -21,7 +21,9 @@ export function simple(e: E): E {
       if (l.k === 'i') { const a = l.v, b = e.r.v; const v = { '=': a === b, '<>': a !== b, '<': a < b, '>': a > b, '<=': a <= b, '>=': a >= b }[e.op]; return I(v ? -1 : 0, 'Bool'); }
     }
     if (e.k === 'bin' && e.op === '-' && e.r.k === 'call' && e.r.f === '@high' && e.l.k === 'bin' && e.l.op === 'Xor' && show(e.l.r) === show(e.r) && show(e.l.l) === show(e.r.a[0])) return CALL('Abs', [e.l.l], e.l.l.t);
-    if (e.k === 'bin' && e.op === '@raw') return e.l;
+    if (e.k === 'un' && e.op === '-' && e.e.k === 'un' && e.e.op === '-') return e.e.e;
+    if (e.k === 'bin' && (e.op === '=' || e.op === '<>') && e.r.k === 'i' && e.r.v === 0 && e.l.k === 'un' && e.l.op === '-') return f(BIN(e.op, e.l.e, e.r, 'Bool'));
+    if (e.k === 'bin' && e.op === '@raw') return BIN('*', e.l, I(10000), 'R8');
     if (e.k === 'un' && e.op === 'Not' && e.e.k === 'bin' && NOT[e.e.op] && e.e.t === 'Bool') return negate(e.e);
     return e;
   };
@@ -45,14 +47,18 @@ export function finish(L: Lifted, n: NReader) {
   }
   tidy(L.blocks, L.temps, L.sure);
   for (const b of L.blocks) each(b, simple);
+  yesNo(L); join(L);
+  for (const b of L.blocks) each(b, simple);
   tidy(L.blocks, L.temps, L.sure);
   for (const b of L.blocks) {
     each(b, simple);
     b.s = b.s.filter(s => !(s.k === 'set' && show(s.d) === show(s.e)));
     if (b.t.k === 'if' && b.t.c.k === 'i') b.t = { k: 'go', to: b.t.c.v ? b.t.t : b.t.f };
   }
+  halves(L);
   loops(L);
   plainArgs(L, n);
+  arrays(L);
   // anything made for this reader only must not reach the text
   for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'call' && x.f[0] === '@' || x.k === 'var' && x.n[0] === '@' && x.n !== '@Global' || x.k === 'w' && x.v[0] === '@') { const w = `a value (${x.k === 'call' ? x.f : x.k === 'var' ? x.n : (x as { v: string }).v}) could not be put into words`; if (!L.why.includes(w)) L.why.push(w); } }); return e; });
   // a value that is read must have been given somewhere
@@ -67,6 +73,95 @@ export function finish(L: Lifted, n: NReader) {
   // routines of modules whose result someone uses are functions
   const use = (e: E, top: boolean) => walk(e, x => { const k = (x as { key?: number }).key; if (x.k === 'call' && k !== undefined && !(top && x === e) && !n.w.fnRet.has(k)) n.w.fnRet.set(k, 'I4'); });
   for (const b of L.blocks) { for (const s of b.s) { if (s.k === 'set') { use(s.e, false); use(s.d, false); } else if (s.k === 'do') use(s.e, true); else if (s.k === 'raw') s.a.forEach(a => use(a, false)); } if (b.t.k === 'if') use(b.t.c, false); else if (b.t.k === 'on') use(b.t.e, false); else if (b.t.k === 'for') b.t.a.forEach(a => use(a, false)); }
+}
+
+/** Two stretches of code that always follow each other are one. */
+function join(L: Lifted) {
+  const by = new Map(L.blocks.map(b => [b.id, b])), ways = new Map<number, number>(), keep = new Set([L.entry, ...L.handlers]);
+  const add = (n: unknown) => { if (typeof n === 'number') ways.set(n, (ways.get(n) ?? 0) + 1); else if (Array.isArray(n)) n.forEach(add); };
+  for (const b of L.blocks) for (const [k, v] of Object.entries(b.t)) if (!['k', 'c', 'e', 'a', 'ctr', 'head', 'va'].includes(k)) add(v);
+  const gone = new Set<number>();
+  for (const b of L.blocks) {
+    if (gone.has(b.id)) continue;
+    for (let z = b.t.k === 'go' ? by.get(b.t.to) : undefined; z && z !== b && ways.get(z.id) === 1 && !keep.has(z.id) && !gone.has(z.id); z = b.t.k === 'go' ? by.get(b.t.to) : undefined) { b.s.push(...z.s); b.t = z.t; gone.add(z.id); }
+  }
+  if (gone.size) L.blocks = L.blocks.filter(b => !gone.has(b.id));
+}
+/** "If the test holds then 1 else 0", kept for later use: that is the test itself. */
+function yesNo(L: Lifted) {
+  const by = new Map(L.blocks.map(b => [b.id, b])), ways = new Map<number, number>();
+  const outs = (b: Block): number[] => (b.t.k === 'if' ? [b.t.t, b.t.f] : b.t.k === 'go' ? [b.t.to] : b.t.k === 'ret' || b.t.k === 'stop' ? [] : [NaN]);
+  let odd = false;
+  for (const b of L.blocks) for (const o of outs(b)) { if (Number.isNaN(o)) odd = true; ways.set(o, (ways.get(o) ?? 0) + 1); }
+  if (odd) return; // jumps this pass does not follow
+  const gone = new Set<number>();
+  const one = (id: number) => { const b = by.get(id); const s = b?.s[0]; return b && b.s.length === 1 && b.t.k === 'go' && ways.get(id) === 1 && s?.k === 'set' && s.d.k === 'var' && s.e.k === 'i' && !L.handlers.includes(id) ? { v: s.d, n: s.e.v, to: b.t.to } : undefined; };
+  for (const b of L.blocks) {
+    if (b.t.k !== 'if' || gone.has(b.id)) continue;
+    const { t, f, c } = b.t; let T = one(t), F = one(f), before = -1;
+    if (T && !F && T.to === f || F && !T && F.to === t) { // one of the two values was put there before the test
+      const w = (T ?? F)!; before = b.s.findLastIndex(s => s.k === 'set' && s.d.k === 'var' && s.d.n === w.v.n);
+      const s = b.s[before]; if (!s || s.k !== 'set' || s.e.k !== 'i') continue;
+      const reads = (e: E) => { let r = false; walk(e, x => { if (x.k === 'var' && x.n === w.v.n) r = true; }); return r; };
+      if (reads(c) || b.s.slice(before + 1).some(q => q.k === 'set' && (reads(q.e) || reads(q.d)) || q.k === 'do' && reads(q.e) || q.k === 'raw' && q.a.some(reads))) continue;
+      const o = { v: w.v, n: s.e.v, to: w.to }; if (T) F = o; else T = o;
+    }
+    if (!T || !F || T.v.n !== F.v.n || T.to !== F.to) continue;
+    const pair = [T.n, F.n].join();
+    const e: E | undefined = pair === '1,0' ? { k: 'un', op: '-', e: c, t: 'I4' } : pair === '0,1' ? { k: 'un', op: '-', e: negate(c), t: 'I4' } : pair === '-1,0' ? c : pair === '0,-1' ? negate(c) : undefined;
+    if (!e || c.t !== 'Bool' && !(c.k === 'bin' && NOT[c.op])) continue;
+    if (before >= 0) b.s.splice(before, 1); else { gone.add(t); gone.add(f); }
+    if (before >= 0) gone.add(by.get(t)?.t.k === 'go' && one(t) && T.to === one(t)!.to && t !== T.to ? t : f);
+    b.s.push({ k: 'set', d: T.v, e, va: b.s.at(-1)?.va ?? 0 }); b.t = { k: 'go', to: T.to };
+  }
+  if (gone.size) L.blocks = L.blocks.filter(b => !gone.has(b.id));
+}
+
+/** A Currency number is compared half by half; the two tests are one. */
+function halves(L: Lifted) {
+  const by = new Map(L.blocks.map(b => [b.id, b])), gone = new Set<number>();
+  const half = (b: Block, f: string, from?: Block) => {
+    if (b.t.k !== 'if') return undefined;
+    // the upper half may wait in a register until the lower one has been looked at
+    const c = map(b.t.c, x => (from && x.k === 'var' ? held(from, x)?.e : undefined));
+    if (c.k !== 'bin' || (c.op !== '=' && c.op !== '<>') || c.l.k !== 'call' || c.l.f !== f || c.r.k !== 'i') return undefined;
+    return { v: c.l.a[0], n: c.r.v, yes: c.op === '=' ? b.t.t : b.t.f, no: c.op === '=' ? b.t.f : b.t.t };
+  };
+  const held = (b: Block, x: E) => b.s.find((s): s is Extract<S, { k: 'set' }> => s.k === 'set' && s.d.k === 'var' && x.k === 'var' && s.d.n === x.n && s.e.k === 'call' && s.e.f === '@hi');
+  for (const b of L.blocks) {
+    const a = half(b, '@lo'), z = a && by.get(a.yes), h = z && !z.s.length ? half(z, '@hi', b) : undefined;
+    if (!a || !h || h.no !== a.no || show(h.v) !== show(a.v)) continue;
+    b.s = b.s.filter(s => !(s.k === 'set' && s.e.k === 'call' && s.e.f === '@hi' && show(s.e.a[0]) === show(a.v)));
+    const w = new DataView(new ArrayBuffer(8)); w.setInt32(0, a.n, true); w.setInt32(4, h.n, true);
+    b.t = { k: 'if', c: BIN('=', a.v, { k: 'f', v: Number(w.getBigInt64(0, true)) / 10000, t: 'Cy' }, 'Bool'), t: h.yes, f: h.no };
+    if (!L.blocks.some(q => q !== b && (q.t.k === 'if' ? q.t.t === z!.id || q.t.f === z!.id : 'to' in q.t && (Array.isArray(q.t.to) ? q.t.to.includes(z!.id) : q.t.to === z!.id)))) gone.add(z!.id);
+  }
+  if (gone.size) L.blocks = L.blocks.filter(b => !gone.has(b.id));
+}
+
+/** A register that only ever holds an array is written as that array. */
+function arrays(L: Lifted) {
+  type V = Extract<E, { k: 'var' }>;
+  const web = (x: E): x is V => x.k === 'var' && x.slot !== undefined && x.slot > 5000 && x.slot < 6000;
+  const from = new Map<string, E[]>(), all = new Map<string, number>(), base = new Map<string, number>();
+  const up = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
+  for (const b of L.blocks) {
+    each(b, e => { walk(e, x => { if (web(x)) up(all, x.n); if (x.k === 'ix' && web(x.a)) up(base, x.a.n); }); return e; });
+    for (const s of b.s) if (s.k === 'set' && web(s.d)) (from.get(s.d.n) ?? from.set(s.d.n, []).get(s.d.n)!).push(s.e);
+  }
+  // a register that only ever holds the address of one variable: what it points to is that variable
+  const deref = new Map<string, number>();
+  for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'fld' && x.n === 'f_0' && web(x.o)) up(deref, x.o.n); }); return e; });
+  for (const [n, v] of from) {
+    if (!v.every(x => x.k === 'adr' && x.e.k === 'var' && !web(x.e) && show(x) === show(v[0])) || !deref.get(n) || all.get(n) !== deref.get(n)! + v.length) continue;
+    const e = (v[0] as Extract<E, { k: 'adr' }>).e;
+    for (const b of L.blocks) { b.s = b.s.filter(s => !(s.k === 'set' && web(s.d) && s.d.n === n)); each(b, x => map(x, y => (y.k === 'fld' && y.o.k === 'var' && y.o.n === n ? { ...e, t: y.t || (e as V).t } as E : undefined))); }
+  }
+  for (const [n, v] of from) {
+    const e = v[0].k === 'adr' ? v[0].e : v[0];
+    if (e.k !== 'var' || web(e) || e.slot !== undefined && e.slot > 4000 || !v.every(x => show(x.k === 'adr' ? x.e : x) === show(e)) || !base.get(n) || all.get(n) !== base.get(n)! + v.length) continue;
+    for (const b of L.blocks) { b.s = b.s.filter(s => !(s.k === 'set' && web(s.d) && s.d.n === n)); each(b, x => map(x, y => (y.k === 'var' && y.n === n ? e : undefined))); }
+  }
 }
 
 /** An argument handed over by reference is written by its name; only a record keeps its fields. */
