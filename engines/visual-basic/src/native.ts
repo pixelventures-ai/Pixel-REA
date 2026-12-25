@@ -23,6 +23,7 @@ import { printed } from './pcode.ts';
 /** What is known about where a number came from: the table of an object, the data of an array, or a part of an array's description. */
 interface Fact { ptr?: E; pv?: E; sure?: boolean; org?: [E, number]; as?: E }
 const facts = (v: unknown): Fact => { const f = v as Fact | undefined, r: Fact = {}; if (f?.ptr) r.ptr = f.ptr; if (f?.pv) { r.pv = f.pv; r.sure = f.sure; } if (f?.org) r.org = f.org; const a = f?.as ?? (isPlace(v) ? v as E : undefined); if (a) r.as = a; return r; };
+const told = (f: (Fact & { cls?: string }) | undefined): string => (f ? [f.ptr && show(f.ptr), f.pv && show(f.pv), f.sure, f.org && show(f.org[0]) + f.org[1], f.as && show(f.as), f.cls].join('|') : '');
 const none = (f: Fact) => !f.ptr && !f.pv && !f.org && !f.as;
 /** A variable of the source, not a register or helper. */
 const isPlace = (v: unknown): boolean => { const x = v as { k?: string; slot?: number; me?: number; ga?: number } | undefined; return x?.k === 'var' && (x.slot !== undefined ? x.slot !== 8 && x.slot < 4000 : x.me !== undefined || x.ga !== undefined); };
@@ -274,7 +275,7 @@ export class NReader extends Reader {
       for (const [id, x] of took) {
         const [tabs, slots] = this.given_.get(id)!, had = typeof x === 'string' ? tabs.get(x) : slots.get(x);
         const now = this.shared((pred.get(id) ?? []).map(q => (typeof x === 'string' ? this.ends.get(q)?.[x] : this.slotEnd.get(q)?.get(x) as X | undefined)));
-        if (JSON.stringify(now) !== JSON.stringify(had)) { (this.looseF.get(id) ?? this.looseF.set(id, new Set()).get(id)!).add(x); changed = true; }
+        if (told(now) !== told(had)) { (this.looseF.get(id) ?? this.looseF.set(id, new Set()).get(id)!).add(x); changed = true; }
       }
       if (!changed) break;
       if (round === 29) this.bad('its registers could not be followed');
@@ -329,6 +330,7 @@ export class NReader extends Reader {
   private steady(v: X): boolean {
     if (v.k === 'sp' || v.k === 'imp') return true;
     if (v.k === 'fsw' || v.k === 'b1' || v.k === 'hr') return false;
+    if (v.k === 'adr' && isPlace(v.e)) return true; // where a variable stands never changes, whatever is in it
     if ((v as { ptr?: E }).ptr?.k === 'var' && ((v as { ptr: { slot?: number } }).ptr.slot) === 8 && this.isObj) return true; // the table of the object itself never changes
     return !some(v.k === 'adr' && v.e.k === 'var' && v.e.slot !== undefined && v.e.slot >= 8 && v.e.slot < 4000 && !this.written.has(v.e.slot) ? I(0) : v, x => !(x.k === 'i' || x.k === 'f' || x.k === 's' || x.k === 'w' || x.k === 'var' && (x.slot === 8 && this.isObj || x.slot !== undefined && x.slot > 8 && x.slot < 4000 && !this.written.has(x.slot) && !this.byref.has(x.slot))));
   }
@@ -421,7 +423,7 @@ export class NReader extends Reader {
   }
   /** What is known about a number on every way in. */
   private shared(vs: (X | undefined)[]): Fact & { cls?: string } | undefined {
-    const a = facts(vs[0]), f: Fact & { cls?: string } = {}, key = (x: unknown) => JSON.stringify(x), kind = (v: X | undefined) => (v as { cls?: string } | undefined)?.cls;
+    const a = facts(vs[0]), f: Fact & { cls?: string } = {}, key = (x: E | [E, number] | undefined) => (!x ? '' : Array.isArray(x) ? show(x[0]) + x[1] : show(x)), kind = (v: X | undefined) => (v as { cls?: string } | undefined)?.cls;
     if (a.ptr && vs.every(v => key(facts(v).ptr) === key(a.ptr))) f.ptr = a.ptr;
     if (a.pv && vs.every(v => key(facts(v).pv) === key(a.pv))) { f.pv = a.pv; f.sure = vs.every(v => facts(v).sure); }
     if (a.org && vs.every(v => key(facts(v).org) === key(a.org))) f.org = a.org;
@@ -514,7 +516,7 @@ export class NReader extends Reader {
     for (let k = n - 1; k >= 0; k--) {
       let e: E | undefined;
       for (const q of dim.get(k) ?? []) {
-        if (q.f.length === 1 && q.c < 0 && [0x14, 0x1c, 0x24, 0x2c].some(o => same(q.f[0], o))) { lows++; continue; }
+        if (q.f.length === 1 && q.c < 0 && [0x14, 0x1c, 0x24, 0x2c].some(o => same(q.f[0], o) || (q.f[0] as Fact).org?.[1] === o || q.f[0].k === 'fld' && q.f[0].n === `f_${hex(o)}` && q.f[0].o.k === 'var')) { lows++; continue; }
         let c = q.c / size, v: E = q.f.length ? q.f.reduce((x, y) => BIN('*', x, y, 'I4')) : I(1);
         if (c % 1) { v = BIN('\\', Math.abs(q.c) === 1 ? v : BIN('*', v, I(Math.abs(q.c)), 'I4'), I(size), 'I4'); c = Math.sign(c); }
         if (Math.abs(c) !== 1) v = BIN('*', v, I(Math.abs(c)), 'I4');
@@ -611,6 +613,8 @@ export class NReader extends Reader {
   writable(a: number): boolean { const s = this.img.sectionOf(a); return !s || !!(s.characteristics & 0x80000000); }
 
   val(e: E | undefined): E { return super.val(e); }
+  /** The storage a helper routine writes to: the address may wait in a register. */
+  into(e: E, t: Ty): E { return e.k === 'var' && (e.slot === 4000 || e.slot !== undefined && e.slot > 9000) ? this.at(e, 0, t) : this.val(e); }
   at(p: E | undefined, off: number, t: Ty): E {
     // a few bytes further on from an element of plain values: another element
     if (p?.k === 'adr' && p.e.k === 'ix' && this.simple(p.e.a)) { const n = this.elem(p.e.a); if (n && off % n === 0) return { ...p.e, i: [off ? sum(p.e.i[0], I(off / n)) : p.e.i[0], ...p.e.i.slice(1)], t }; }
@@ -1163,7 +1167,7 @@ export class NReader extends Reader {
     const ecx = fast ? this.reg('ecx') : undefined, edx = two ? this.reg('edx') : undefined, eax = this.regs.eax;
     const pure = (e: E) => { this.done(e); };
     const V = (x: X) => this.variant(x);
-    const lval = (x: X): E => this.val(this.plain(x, true));
+    const lval = (x: X): E => this.into(this.plain(x, true), '');
     const fin = () => { if (cdecl) { this.argp = start; this.marks.push(start); } this.esp = this.argp; if (this.esp > this.low) this.low = this.esp; };
     const adrOf = (x: X | undefined): X => x ?? this.bad(`an argument of the call at ${hex(i.va)} is missing`);
     let m: RegExpExecArray | null;
@@ -1198,7 +1202,7 @@ export class NReader extends Reader {
     if ((m = /^Var(Not|Neg|Abs|Int|Fix|Sgn)$/.exec(r))) { const d = this.pop(), v = V(this.raw()); this.giveV(d, m[1] === 'Not' ? { k: 'un', op: 'Not', e: v, t: 'Var' } : m[1] === 'Neg' ? { k: 'un', op: '-', e: v, t: 'Var' } : CALL(m[1], [v], 'Var')); this.done(this.spOf(d)); return fin(); }
     if (r === 'VarErrI4') { const d = this.pop(), v = this.pop(); this.giveV(d, CALL('CVErr', [v], 'Var')); this.done(this.spOf(d)); return fin(); }
     if (r === 'VarDateVar') { const d = this.pop(), v = V(this.raw()); this.giveV(d, CALL('CDate', [v], 'Var')); this.done(this.spOf(d)); return fin(); }
-    if (r === 'ObjSet' || r === 'ObjSetAddref') { const d = this.pop(), s = this.pop(), v: E = s.k === 'i' && s.v === 0 ? W('Nothing') : { ...this.val(s), t: 'Obj' } as E; const L = this.val(d); this.classOf(L, v); this.retOr(L, v, 'Obj', true); this.done({ ...L, t: 'Obj', cls: (v as { cls?: string }).cls ?? (L as { cls?: string }).cls } as E); return fin(); }
+    if (r === 'ObjSet' || r === 'ObjSetAddref') { const d = this.pop(), s = this.pop(), v: E = s.k === 'i' && s.v === 0 ? W('Nothing') : { ...this.val(s), t: 'Obj' } as E; const L = this.into(d, 'Obj'); this.classOf(L, v); this.retOr(L, v, 'Obj', true); this.done({ ...L, t: 'Obj', cls: (v as { cls?: string }).cls ?? (L as { cls?: string }).cls } as E); return fin(); }
     if (r === 'ObjIs') { const b = this.pop(), a = this.pop(); const z = (x: E): E => (x.k === 'i' && x.v === 0 ? W('Nothing') : x); pure(BIN('Is', z(b), z(a), 'Bool')); return fin(); }
     if (r === 'ObjVar' || r === 'UnkVar') { pure({ ...V(this.raw()), t: 'Obj' } as E); return fin(); }
     if (r === 'New') { const c = this.raw(), k = c.k === 'i' ? this.P.classRef(c.v >>> 0) : undefined; this.done(this.act(k ? { k: 'new', c: k.cls, t: 'Obj' } : this.bad(`a new object at ${hex(i.va)} has an unknown class`))); return fin(); }
@@ -1238,7 +1242,7 @@ export class NReader extends Reader {
     if (r === 'AryRecMove' || r === 'AryRecCopy') { this.raw(); const d = this.val(this.pop()), s = this.val(this.pop()); this.set(d, s); this.done(); return fin(); }
     if (r === 'AryVar') { this.raw(); pure(V(this.raw())); return fin(); }
     if (r === 'RefVarAry') { const v = V(this.raw()); pure({ k: 'adr', e: v }); return fin(); }
-    if (r === 'Var2Vec') { const d = this.pop(), v = V(this.raw()); this.set(this.val(d), v); this.done(); return fin(); }
+    if (r === 'Var2Vec') { const d = this.pop(), v = V(this.raw()); this.set(this.into(d, ''), v); this.done(); return fin(); }
     if (r === 'DerefAry1') { const a = this.val(this.pop()), ix = this.pop(); pure({ k: 'adr', e: { k: 'ix', a, i: [ix] } }); return fin(); }
     if (r === 'CopyBytes' || r === 'CopyBytesZero' || r === 'RecAssign') { const c = this.raw(), d = this.val(this.pop()), s = this.val(this.pop()); this.set(d, s, { word: r === 'RecAssign' ? 'the whole record' : c.k === 'i' ? `${c.v} bytes` : 'its bytes' }); this.done(); return fin(); }
     if (r === 'RecUniToAnsi') { this.raw(); const d = this.pop(), s = this.val(this.pop()); if (d.k === 'adr' && d.e.k === 'var' && d.e.slot !== undefined) this.outs.add(d.e.slot); this.set(this.val(d), s, { word: 'the whole record' }); this.ansiRec = { d: show(this.val(d)), s }; this.done({ k: 'adr', e: s }); return fin(); }

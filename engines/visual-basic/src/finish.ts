@@ -48,6 +48,10 @@ export function finish(L: Lifted, n: NReader) {
   tidy(L.blocks, L.temps, L.sure);
   for (const b of L.blocks) each(b, simple);
   yesNo(L); join(L);
+  // a register filled once and read only right there is a helper like any other
+  { const def = new Map<number, Block[]>(), use = new Map<number, Set<Block>>();
+    for (const b of L.blocks) { for (const s of b.s) if (s.k === 'set' && s.d.k === 'var' && s.d.slot !== undefined && s.d.slot > 5000 && s.d.slot < 6000) (def.get(s.d.slot) ?? def.set(s.d.slot, []).get(s.d.slot)!).push(b); each(b, e => { walk(e, x => { if (x.k === 'var' && x.slot !== undefined && x.slot > 5000 && x.slot < 6000) (use.get(x.slot) ?? use.set(x.slot, new Set()).get(x.slot)!).add(b); }); return e; }); }
+    for (const [k, v] of def) if (v.length === 1 && use.get(k)!.size === 1) { L.temps.add(k); L.sure.add(k); } }
   for (const b of L.blocks) each(b, simple);
   tidy(L.blocks, L.temps, L.sure);
   for (const b of L.blocks) {
