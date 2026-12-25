@@ -1,0 +1,54 @@
+// vbread <program> <folder> : writes the recovered source of a Visual Basic 5 or 6 program.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Program } from './project.ts';
+import { PReader, findFunctions } from './pcode.ts';
+import { tidy } from './tidy.ts';
+import { shape } from './shape.ts';
+import { write } from './write.ts';
+import type { Proc } from './project.ts';
+import { NReader, routinesOf } from './native.ts';
+import { finish } from './finish.ts';
+
+export function readPcode(P: Program): Map<Proc, string[]> {
+  const recs = new Set<string>();
+  findFunctions(P);
+  // the first pass learns what only other routines show: which are functions, which arrays hold records
+  for (const q of P.procs.values()) { try { new PReader(P, q, recs).run(); } catch { /* told in the second pass */ } }
+  const r = new Map<Proc, string[]>();
+  for (const q of P.procs.values()) {
+    const rd = new PReader(P, q, recs);
+    const L = rd.run();
+    tidy(L.blocks, L.temps, L.sure);
+    const types = L.types;
+    if (rd.result !== undefined && types.get(rd.result)) types.set(-9999, types.get(rd.result)!);
+    const ret = P.returns.get(q.key); if (ret) types.set(-9999, ret);
+    r.set(q, write(P, { proc: q, isFunc: L.isFunc, guess: rd.guess, types, names: L.names, decl: L.decl, why: L.why, shape: shape(L.blocks, L.entry, L.handlers), classes: rd.classes, sizes: rd.sizes }));
+  }
+  return r;
+}
+
+export function readNative(P: Program): Map<Proc, string[]> {
+  const recs = new Set<string>(), flows = routinesOf(P), r = new Map<Proc, string[]>();
+  // the first pass learns what only other routines show: which return a value, which arrays hold records
+  for (const [q, f] of flows) { try { const n = new NReader(P, q, f, recs), L = n.run(); finish(L, n); } catch { /* told in the second pass */ } }
+  for (const [q, f] of flows) {
+    const n = new NReader(P, q, f, recs), L = n.run();
+    finish(L, n);
+    r.set(q, write(P, { proc: q, isFunc: n.isFunc, types: L.types, names: L.names, decl: L.decl, why: L.why, shape: f.blocks.size ? shape(L.blocks, L.entry, L.handlers) : undefined, classes: n.classes, sizes: n.sizes }));
+  }
+  return r;
+}
+
+export function writeAll(src: string, out: string): Program {
+  const P = new Program(new Uint8Array(readFileSync(src)));
+  mkdirSync(out, { recursive: true });
+  const text = P.p.isPCode ? readPcode(P) : readNative(P);
+  for (const o of P.objs) {
+    const list = [...text].filter(([q]) => q.obj === o.o.index).sort((a, b) => a[0].order - b[0].order);
+    const ext = { Form: 'frm', MDIForm: 'frm', Module: 'bas', Class: 'cls', UserControl: 'ctl', PropertyPage: 'pag', UserDocument: 'dob', Designer: 'dsr' }[o.o.kind];
+    writeFileSync(join(out, `${o.o.name}.${ext}`), [(o.form?.frm ?? '').replace(/\r\n/g, '\n').replace(/Attribute VB_Name = .*\n?/, ''), `Attribute VB_Name = "${o.o.name}"`, '', ...[...o.vars.values()].map(v => `Public ${v.n} As ${v.cls ?? v.t}`), '', ...list.flatMap(([, t]) => [...t, ''])].join('\n'));
+  }
+  return P;
+}
+if (process.argv[1]?.endsWith('/main.ts')) writeAll(process.argv[2], process.argv[3]);
