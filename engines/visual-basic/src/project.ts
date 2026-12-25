@@ -97,12 +97,15 @@ export class Program {
     const { img } = this, t = r.o.publicBytesVA;
     if (!t || !img.isMapped(t) || !img.isMapped(t + 11)) return;
     const end = t + img.u16(t);
-    for (let p = t + 12; p + 32 <= end && img.isMapped(p + 31); p += 4) {
-      if (img.u16(p + 2) !== 5 || img.u32(p + 4) || img.u32(p + 8) || img.u32(p + 12)) continue;
-      const q = this.shape(p + 16); if (!q) continue;
+    for (let p = t + 12; p + 32 <= end && img.isMapped(p + 31); p += 2) {
+      // offset, kind 5, then what the elements need when they are cleared away: nothing, a small code, or the description of a record
+      const kind = img.u16(p + 2); if ((kind & 0xff) !== 5 || kind & 0xde00 || kind & 0x100) continue; // 0005 or 2005; with 0100 the array has no fixed size
+      let at = p + 16, q = this.shape(at);
+      for (let k = 8; !q && k <= 40; k += 2) q = this.shape(at = p + k); // what the elements need when they are cleared away may take more room
+      if (!q) continue;
       r.fixed.set(img.u16(p), q);
       if (r.o.kind === 'Module' && r.o.modulePublicVA) this.fixedAt.set(r.o.modulePublicVA + img.u16(p), q);
-      p += 16 + 16 + 8 * q.dims.length + (q.vt ? 4 : 0) - 4;
+      p = at + 16 + 8 * q.dims.length + (q.vt ? 4 : 0) - 2;
     }
   }
   fixedAt = new Map<number, Shape>(); // the same for the variables of standard modules, by address

@@ -30,8 +30,8 @@ for (const x of `StrMove0 StrCopy0 FreeStr0 FreeObj0 FreeVar0 FreeVarg0 VarMove0
  Ubound2 Lbound2 Erase2 EraseKeepData2 EraseNoPop2 AryLock2 AryUnlock1 AryConstruct2_3 AryConstruct2 AryDestruct2 AryMove2 AryCopy2 AryRecMove3 AryRecCopy3 AryVar2 AryVarVarg1 RefVarAry1 DerefAry12 DerefAry3 CopyBytes3 CopyBytesZero3 Var2Vec2 VarCopyBytes3 AryRecAssign3
  RecAssign3 RecDestruct2 RecDestructAnsi2 RecUniToAnsi3 RecAnsiToUni3 StrAryToAnsi2 StrAryToUnicode2 SetSystemError0 GetLastError0
  FileOpen4 FileClose1 FileCloseAll0 FileSeek2 FileLock4 NameFile2 LineInputStr2 LineInputVar2 Get33 Get44 Put33 Put44 GetOwner33 GetOwner44 PutOwner33 PutOwner44 GetOwn33 GetOwn44 PutOwn33 PutOwn44
- OnError1 Resume1 ExitProc0 End0 Stop0 StopExe0 Error1 LateMemSt6 LateMemStAd3 LateIdSt6 LateIdStAd3 VarLateMemSt6 VarLateMemStAd3 ForEachAry5 NextEachAry4 ExitEachAry1 ForEachCollObj4 NextEachCollObj3 ExitEachColl1 ForEachCollVar3 NextEachCollVar2 ForEachCollAd4 NextEachCollAd3 ForEachVar6 NextEachVar5 ExitEachVar1
- Gosub1 OnGoCheck1 GosubReturn1 GosubFree1 GenerateBoundsError0 ErrorOverflow0 FPException0 Chkstk0 ExceptHandler0 VarTstEqX2 Nz1 UnkCopy2 DestructOFrame2 MidStmt4`.trim().split(/\s+/)) { const m = /^(.*?)(\d)$/.exec(x)!; ARGS['__vba' + m[1].replace(/_$/, '')] = Number(m[2]); }
+ OnError1 Resume1 ExitProc0 End0 Stop0 StopExe0 Error1 LateMemSt6 LateMemStAd3 LateIdSt6 LateIdStAd3 VarLateMemSt6 VarLateMemStAd3 ForEachAry5 NextEachAry4 ExitEachAry1 ForEachCollObj4 NextEachCollObj3 ExitEachColl1 ForEachCollVar3 NextEachCollVar2 ForEachCollAd3 NextEachCollAd2 ForEachVar6 NextEachVar5 ExitEachVar1
+ AptOffset1 Gosub1 OnGoCheck1 GosubReturn1 GosubFree1 GenerateBoundsError0 ErrorOverflow0 FPException0 Chkstk0 ExceptHandler0 VarTstEqX2 Nz1 UnkCopy2 DestructOFrame2 MidStmt4`.trim().split(/\s+/)) { const m = /^(.*?)(\d)$/.exec(x)!; ARGS['__vba' + m[1].replace(/_$/, '')] = Number(m[2]); }
 Object.assign(ARGS, { __vbaNew2: 2, __vbaNew: 1, __vbaAryConstruct2: 3, __vbaAryConstruct: 2, __vbaDerefAry1: 2, __vbaVarDiv: 3, _adj_fdiv_m64: 2, _adj_fdivr_m64: 2, _adj_fdiv_m32: 1, _adj_fdivr_m32: 1, _adj_fdiv_m32i: 1, _adj_fdivr_m32i: 1, _adj_fdiv_m16i: 1, _adj_fdivr_m16i: 1, _adj_fdiv_r: 0, _CIsin: 0, _CIcos: 0, _CItan: 0, _CIatan: 0, _CIexp: 0, _CIlog: 0, _CIsqrt: 0, _allmul: 4, _adj_fptan: 0, _adj_fpatan: 0, _adj_fprem: 0, _adj_fprem1: 0, DllFunctionCall: 1, VarPtr: 1,
   __vbaStrI2: 1, __vbaStrI4: 1, __vbaStrUI1: 1, __vbaI2I4: 0, __vbaUI1I2: 0, __vbaUI1I4: 0, __vbaFpI2: 0, __vbaFpI4: 0, __vbaFpUI1: 0, __vbaStrR4: 1, __vbaStrR8: 2, __vbaCyI2: 1, __vbaCyI4: 1, __vbaCyUI1: 1, __vbaCyR4: 1, __vbaCyR8: 2, __vbaCyMulI2: 3, __vbaFpCDblR4: 0, __vbaFpCDblR8: 0, __vbaFpCSngR4: 0, __vbaFpCSngR8: 0, __vbaR8IntI2: 0, __vbaR8IntI4: 0, __vbaR8FixI2: 0, __vbaR8FixI4: 0, __vbaVarErrI4: 2, __vbaPowerR8: 4, __vbaDateR8: 2, __vbaFpR4: 0, __vbaFpR8: 0, __vbaBoolR4: 0, __vbaBoolR8: 0,
   __vbaGet3: 3, __vbaGet4: 4, __vbaPut3: 3, __vbaPut4: 4, __vbaGetFxStr3: 3, __vbaGetFxStr4: 4, __vbaPutFxStr3: 3, __vbaPutFxStr4: 4, __vbaGetOwner3: 3, __vbaGetOwner4: 4, __vbaPutOwner3: 3, __vbaPutOwner4: 4, __vbaGetOwn3: 3, __vbaGetOwn4: 4, __vbaPutOwn3: 3, __vbaPutOwn4: 4 });
@@ -163,6 +163,7 @@ export class Tracer {
           if (esp > low) low = esp;
           for (const r of ['eax', 'ecx', 'edx']) regs.delete(r);
           this.forget(slots);
+          if (nm === '__vbaAptOffset') regs.set('eax', { k: 'i', v: 0 }); // how far this thread's copy of the shared variables is away: for reading, nowhere
           if (trap) { b.end = 'dead'; break; }
           if (nm === '__vbaEnd' || nm === '__vbaStopExe') { b.end = 'dead'; break; }
           if (nm === '__vbaOnError') { /* the handler's address is in the table the routine points to */ }
@@ -182,7 +183,7 @@ export class Tracer {
         work.push({ at: s, regs: new Map(regs), slots: new Map(slots), esp, low, leaving });
       }
       // the error handlers of the routine
-      if (!f.handlers.length && f.reserved) for (const [x, v] of slots) if (v.k === 'i' && x < 0 && x > f.reserved && img.isMapped(v.v) && (img.u16(v.v + 2) === 0x10 || img.u16(v.v + 2) === 0xc || img.u16(v.v + 2) === 8) && this.inside(img.u32(v.v + 4))) {
+      if (!f.handlers.length && f.reserved) for (const [x, v] of slots) if (v.k === 'i' && x < 0 && x > f.reserved && img.isMapped(v.v) && img.u16(v.v + 2) >= 4 && img.u16(v.v + 2) <= 0x40 && img.isMapped(v.v + 0x13) && [4, 8, 0xc].some(k => this.inside(img.u32(v.v + k))) && [4, 8, 0xc].every(k => !img.u32(v.v + k) || this.inside(img.u32(v.v + k)))) {
         const h = img.u32(v.v + 0x10);
         if (img.isMapped(h) && img.u32(h + 4) < 200) { const list: number[] = []; for (let k = 0; k < img.u32(h + 4); k++) list.push(img.u32(h + 8 + 4 * k)); if (list.length && list.every(a => a === 0 || this.inside(a))) { f.handlers = list; for (const a of list) if (a) { leaders.add(a); const base = [...slots].filter(([, z]) => z.k === 'i' && false); void base; work.push({ at: a, regs: new Map([['ebp', regs.get('ebp')!]].filter(z => z[1]) as [string, AV][]), slots: new Map(), esp: low, low, leaving: false }); } } }
       }

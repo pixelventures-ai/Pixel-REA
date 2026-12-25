@@ -4,6 +4,7 @@
 import { tidy } from './tidy.ts';
 import { BIN, CALL, I, NOT, map, negate, show, walk } from './ir.ts';
 import type { Block, E, S } from './ir.ts';
+import { terms } from './native.ts';
 import type { NReader } from './native.ts';
 import type { Lifted } from './pcode.ts';
 
@@ -21,6 +22,7 @@ export function simple(e: E): E {
       if (l.k === 'i') { const a = l.v, b = e.r.v; const v = { '=': a === b, '<>': a !== b, '<': a < b, '>': a > b, '<=': a <= b, '>=': a >= b }[e.op]; return I(v ? -1 : 0, 'Bool'); }
     }
     if (e.k === 'bin' && e.op === '-' && e.r.k === 'call' && e.r.f === '@high' && e.l.k === 'bin' && e.l.op === 'Xor' && show(e.l.r) === show(e.r) && show(e.l.l) === show(e.r.a[0])) return CALL('Abs', [e.l.l], e.l.l.t);
+    if (e.k === 'bin' && e.op === '\\' && e.r.k === 'i' && e.r.v && e.l.k === 'bin' && e.l.op === '*' && e.l.r.k === 'i' && e.l.r.v === e.r.v) return e.l.l;
     if (e.k === 'un' && e.op === '-' && e.e.k === 'un' && e.e.op === '-') return e.e.e;
     if (e.k === 'bin' && (e.op === '=' || e.op === '<>') && e.r.k === 'i' && e.r.v === 0 && e.l.k === 'un' && e.l.op === '-') return f(BIN(e.op, e.l.e, e.r, 'Bool'));
     if (e.k === 'bin' && e.op === '@raw') return BIN('*', e.l, I(10000), 'R8');
@@ -67,8 +69,7 @@ export function finish(L: Lifted, n: NReader) {
   const read = new Set<number>();
   for (const b of L.blocks) { for (const s of b.s) { const f = (e: E) => walk(e, x => { if (x.k === 'var' && x.slot !== undefined) read.add(x.slot); }); if (s.k === 'set') { f(s.e); if (s.d.k !== 'var') f(s.d); } else if (s.k === 'do') f(s.e); else if (s.k === 'raw') s.a.forEach(f); } each(b, e => e); const t = b.t; for (const e of t.k === 'if' ? [t.c] : t.k === 'on' ? [t.e] : t.k === 'for' ? [t.ctr, ...t.a] : []) walk(e, x => { if (x.k === 'var' && x.slot !== undefined) read.add(x.slot); }); }
   for (const b of L.blocks) b.s = b.s.filter(s => !(s.k === 'set' && s.d.k === 'var' && s.d.slot !== undefined && s.d.slot < 0 && !read.has(s.d.slot) && s.e.k === 'fld' && ((s.e as { sure?: boolean }).sure || (s.e as { org?: unknown }).org) && /^f_(C|1[048C]|2[048C])$/.test(s.e.n)));
-  // an index worked out from the array's own lower bound that did not come out even: the number shown is a position, not the index
-  for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'ix') for (const i of x.i) walk(i, y => { if (y.k === 'fld' && /^f_(14|1C|24|2C)$/.test(y.n) && (y as { org?: unknown }).org && !L.why.includes('an index counts from the lower bound of its array')) L.why.push('an index counts from the lower bound of its array'); }); }); return e; });
+  for (const b of L.blocks) each(b, bounds);
   // anything made for this reader only must not reach the text
   for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'call' && x.f[0] === '@' || x.k === 'var' && x.n[0] === '@' && x.n !== '@Global' || x.k === 'w' && x.v[0] === '@') { const w = `a value (${x.k === 'call' ? x.f : x.k === 'var' ? x.n : (x as { v: string }).v}) could not be put into words`; if (!L.why.includes(w)) L.why.push(w); } }); return e; });
   // a value that is read must have been given somewhere
@@ -147,6 +148,22 @@ function halves(L: Lifted) {
     if (!L.blocks.some(q => q !== b && (q.t.k === 'if' ? q.t.t === z!.id || q.t.f === z!.id : 'to' in q.t && (Array.isArray(q.t.to) ? q.t.to.includes(z!.id) : q.t.to === z!.id)))) gone.add(z!.id);
   }
   if (gone.size) L.blocks = L.blocks.filter(b => !gone.has(b.id));
+}
+
+/** An index in which the lower bound of the array was taken off and added again is the plain index; a bound that stays is LBound. */
+function bounds(e: E): E {
+  const low = (x: E): x is Extract<E, { k: 'fld' }> => x.k === 'fld' && /^f_(14|1C|24|2C)$/.test(x.n) && !!(x as { org?: unknown }).org;
+  const name = (x: E): E => map(x, y => (low(y) ? CALL('LBound', y.n === 'f_14' ? [y.o] : [y.o, I(0)], 'I4') : undefined));
+  return map(e, x => {
+    if (x.k !== 'ix' || !x.i.some(i => { let r = false; walk(i, y => { if (low(y)) r = true; }); return r; })) return undefined;
+    return { ...x, a: bounds(x.a), i: x.i.map(i => {
+      const t = terms(bounds(i)); if (!t) return name(i);
+      let r: E | undefined; const all = [...t.t].sort((a, b) => Math.sign(b.c) - Math.sign(a.c));
+      for (const q of all) { let v = q.f.reduce((a, b) => BIN('*', a, b, 'I4')); if (Math.abs(q.c) !== 1) v = BIN('*', v, I(Math.abs(q.c)), 'I4'); r = !r ? (q.c < 0 ? { k: 'un', op: '-', e: v, t: 'I4' } : v) : BIN(q.c < 0 ? '-' : '+', r, v, 'I4'); }
+      if (t.k || !r) r = !r ? I(t.k) : BIN(t.k < 0 ? '-' : '+', r, I(Math.abs(t.k)), 'I4');
+      return name(r);
+    }) };
+  });
 }
 
 /** A register that only ever holds an array is written as that array. */

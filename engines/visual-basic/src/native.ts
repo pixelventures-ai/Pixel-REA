@@ -516,10 +516,10 @@ export class NReader extends Reader {
     for (const q of rest) { let k = 0; const f = [...q.f]; for (let i = f.length - 1; i >= 0; i--) for (let z = 1; z < 8; z++) if (same(f[i], 0x10 + 8 * z)) { f.splice(i, 1); k++; break; } (dim.get(k) ?? dim.set(k, []).get(k)!).push({ c: q.c, f }); }
     const sizes = rest.filter(q => q.f.length).map(q => Math.abs(q.c));
     const g0 = sizes.length ? gcd(sizes) : sz || 4, known = this.elem(d), size = known || (g0 < (sz || 1) ? sz : g0);
-    const ix: E[] = []; let field = ((ts.k % size) + size) % size, lows = 0;
+    const ix: E[] = []; let field = ((ts.k % size) + size) % size;
     const n = Math.max(0, ...dim.keys()) + 1;
     for (let k = n - 1; k >= 0; k--) {
-      let e: E | undefined;
+      let e: E | undefined, lows = 0;
       for (const q of dim.get(k) ?? []) {
         if (q.f.length === 1 && q.c < 0 && [0x14, 0x1c, 0x24, 0x2c].some(o => same(q.f[0], o) || (q.f[0] as Fact).org?.[1] === o || q.f[0].k === 'fld' && q.f[0].n === `f_${hex(o)}` && q.f[0].o.k === 'var')) { lows++; continue; }
         let c = q.c / size, v: E = q.f.length ? q.f.reduce((x, y) => BIN('*', x, y, 'I4')) : I(1);
@@ -528,6 +528,8 @@ export class NReader extends Reader {
         e = !e ? (c < 0 ? { k: 'un', op: '-', e: v } : v) : BIN(c < 0 ? '-' : '+', e, v, 'I4');
       }
       if (k === 0) { const c = Math.floor(ts.k / size); const lb = this.lbounds.get(name) ?? 0; const z = c + (lows ? 0 : lb); if (z || !e) e = !e ? I(z) : BIN(z < 0 ? '-' : '+', e, I(Math.abs(z)), 'I4'); }
+      // no lower bound was taken off where this can see it: what stands here is a position, and the index is that much further on
+      if (!lows && !this.lbounds.has(name)) { const o = 0x14 + 8 * (n - 1 - k), lb = { k: 'fld', o: this.val(d), n: `f_${hex(o)}`, t: 'I4', org: [d, o] } as E; e = !e || e.k === 'i' && !e.v ? lb : BIN('+', e, lb, 'I4'); }
       ix.push(e ?? I(0));
     }
     const arr = this.val(d), el: E = { k: 'ix', a: arr, i: ix.reverse(), t };
@@ -1243,7 +1245,8 @@ export class NReader extends Reader {
     }
     if (/^Erase(KeepData|NoPop)?$/.test(r)) { this.raw(); const a = this.val(this.pop()); if (!(a.k === 'var' && a.slot !== undefined && this.lists.has(a.slot))) { this.guard(a); this.out.push({ k: 'raw', t: 'Erase $', a: [a], va: this.va }); } this.done(); return fin(); }
     if (r === 'AryLock') { const d = this.pop(), a = this.val(this.pop()); const L = this.val(d); if (L.k === 'var' && L.slot !== undefined) { this.outs.add(L.slot); this.set(L, a, {}); this.locked.set(L.slot, a); } this.done(); return fin(); }
-    if (/^AryDestruct$|^RecDestruct(Ansi)?$|^AryConstruct2?$/.test(r)) { if (/^AryCon/.test(r)) { const d = this.raw(), D = this.raw(); this.construct(d, D); if (r === 'AryConstruct2') this.raw(); } else { this.raw(); this.raw(); } this.done(); return fin(); }
+    if (r === 'AptOffset') { this.raw(); this.done(I(0)); return fin(); }
+    if (/^AryDestruct$|^RecDestruct(Ansi)?$|^AryConstruct2?$/.test(r)) { if (/^AryCon/.test(r)) { const d = this.raw(), D = this.raw(); this.construct(d, D); if (r === 'AryConstruct2') this.raw(); this.done(); } else { this.raw(); const d = this.raw(); this.done(r === 'AryDestruct' ? undefined : d); } return fin(); }
     if (r === 'AryMove' || r === 'AryCopy') { const d = this.val(this.pop()), s = this.val(this.pop()); this.set(d, s); this.done(); return fin(); }
     if (r === 'AryRecMove' || r === 'AryRecCopy') { this.raw(); const d = this.val(this.pop()), s = this.val(this.pop()); this.set(d, s); this.done(); return fin(); }
     if (r === 'AryVar') { this.raw(); pure(V(this.raw())); return fin(); }
@@ -1387,7 +1390,7 @@ function sum(a: E, b: E, t: Ty = 'I4', minus = false): E {
 }
 interface Term { c: number; f: E[] }
 /** An address as a sum of products: { terms, constant } */
-function terms(e: E): { t: Term[]; k: number } | undefined {
+export function terms(e: E): { t: Term[]; k: number } | undefined {
   if (e.k === 'i') return { t: [], k: e.v };
   const exp = (e as Fact).exp; if (exp) return terms(exp);
   if (e.k === 'bin' && (e.op === '+' || e.op === '-')) { const a = terms(e.l), b = terms(e.r); if (!a || !b) return undefined; const s = e.op === '+' ? 1 : -1; return { t: merge([...a.t, ...b.t.map(x => ({ c: s * x.c, f: x.f }))]), k: a.k + s * b.k }; }
