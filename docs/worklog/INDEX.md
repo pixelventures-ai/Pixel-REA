@@ -1,0 +1,9 @@
+# Worklog Index
+
+One line per entry, grouped by day. Each links to its day file; grep the id within
+that file for the full entry. Start here to get up to speed on the project.
+
+## Entries
+
+## 2026-12-24
+- [WL-2026-12-24-001](./2026-12-24.md) — Pixel-REA built: zword first, Ghidra through REA for the rest — _feature/done_

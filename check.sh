@@ -1,0 +1,48 @@
+#!/bin/bash
+# Proves Pixel-REA works on this Mac, in about a minute: the rules, both engines on a program
+# with known answers, and the block that keeps client files off the internet.
+set -uo pipefail
+cd "$(dirname "$0")"
+TOOL="$PWD/skill/scripts/pixel_rea.py"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+export PIXEL_REA_CASES="$WORK/cases"
+BAD=0
+result() { if [ "$1" = 0 ]; then echo "PASS  $2"; else echo "FAIL  $2"; BAD=1; fi; }
+has() { grep -qE "$1" "$2"; }
+
+python3 -m unittest discover -s tests >"$WORK/rules.txt" 2>&1
+result $? "the rules (tests/test_rules.py)"
+clang -O1 -o "$WORK/orders" tests/sample.c
+result $? "test program built"
+
+"$TOOL" open "$WORK/orders" >"$WORK/open.txt" 2>&1
+result $? "zword read the whole program"
+"$TOOL" ask "$WORK/orders" find-string "fee %d" >"$WORK/ask.txt" 2>&1 && has "_main" "$WORK/ask.txt"
+result $? "a text on screen leads to the function that uses it"
+python3 -I - "$TOOL" >"$WORK/names.txt" 2>&1 <<'PY'
+import importlib.util, subprocess, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("tool", sys.argv[1]); tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+have = subprocess.run([tool.engine("zword")["path"], "--help"], capture_output=True, text=True).stdout
+missing = [name for name in sorted(tool.ASK) if f"\n  {name} " not in have]
+print("missing:", missing); sys.exit(bool(missing))
+PY
+result $? "every question the tool allows exists in this zword"
+"$TOOL" fill "$WORK/orders" >"$WORK/fill.txt" 2>&1 && has "whole-program run: done" "$WORK/fill.txt"
+result $? "Ghidra read the whole program through REA"
+has "still incomplete: +0$" "$WORK/fill.txt"
+result $? "no function left incomplete"
+
+"$TOOL" show "$WORK/orders" _late_fee_cents --both >"$WORK/fee.txt" 2>&1
+result $? "both engines answered for one function"
+[ "$(grep -cE 'engine: (zword|ghidra)' "$WORK/fee.txt")" = 2 ] && [ "$(grep -cE '2500|0x9c4' "$WORK/fee.txt")" -ge 2 ]
+result $? "both found the known minimum fee (2500)"
+
+PROFILE='(version 1)(allow default)(deny network*)'
+! /usr/bin/sandbox-exec -p "$PROFILE" /usr/bin/curl -s -m 5 -o /dev/null https://example.com && grep -q '(deny network\*)' "$TOOL"
+result $? "zword's internet block holds"
+
+if [ "$BAD" = 0 ]; then echo; echo "ALL PASSED. Pixel-REA is ready on this Mac."; else
+  echo; echo "SOMETHING FAILED. Details:"; tail -n 6 "$WORK"/*.txt; fi
+exit "$BAD"

@@ -1,0 +1,6 @@
+{
+  "name": "pixel-rea-engine",
+  "private": true,
+  "description": "Locks the exact REA release Pixel-REA drives. Installed by ../../install.sh; never edited by hand.",
+  "dependencies": { "rea-agents": "6.8.0" }
+}
