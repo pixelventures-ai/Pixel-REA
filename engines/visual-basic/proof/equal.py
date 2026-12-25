@@ -673,7 +673,7 @@ def yesno(g):
     for i,(x,o) in enumerate(g.n):
         if x[0]=='if' and len(o)==2:
             a,b=one(o[0]),one(o[1])
-            if a and b and a[0]==b[0] and a[2]==b[2] and a[1]!=b[1]: c=('par',x[1]); g.n[i]=[('s',('let',a[0],('bin','<>',c,('n',0)) if a[1] else ('bin','=',c,('n',0)))),[a[2]]]
+            if a and b and a[0]==b[0] and a[2]==b[2] and a[1]!=b[1]: c=('par',x[1]); g.n[i]=[('s',('let',a[0],c if a[1] else ('not',c))),[a[2]]]
 def touched(g):
     """names the routine gives a value, or hands to someone who might"""
     r=set()

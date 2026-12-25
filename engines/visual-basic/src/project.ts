@@ -326,10 +326,13 @@ export class Program {
       const m = b ? lookupMember(b, off) : undefined;
       return m && this.lib(m);
     }
+    const bag = /^_?PropertyBag$/.test(cls ?? '') ? BAG[off] : undefined; if (bag) return bag;
     const i = this.iface(cls, iid);
     const m = i && lookupMember(i, off);
     return m && this.lib(m);
   }
+  /** An interface of a library nobody here has a description of: the class that was assumed for the object says nothing about it. */
+  foreign(iid: string | undefined, cls: string | undefined): boolean { return !!iid && iid !== '{00000000-0000-0000-0000-000000000000}' && !this.objByIface.get(iid) && !INTERFACES_BY_GUID[iid] && !/^_?PropertyBag$/.test(cls ?? '') && !this.objs.some(o => o.o.name === cls); }
   iface(cls?: string, iid?: string): IfaceInfo | undefined {
     if (iid && INTERFACES_BY_GUID[iid]) return INTERFACES_BY_GUID[iid];
     if (!cls) return undefined;
@@ -343,6 +346,11 @@ export class Program {
   }
 }
 
+/** The bag a control keeps its settings in. */
+const BAG: Record<number, Member> = {
+  0x1c: { n: 'ReadProperty', g: 'call', pars: [{ n: 'Name', t: 'String' }, { n: 'DefaultValue', t: 'Variant?' }, { n: 'retval', t: 'Variant*' }] },
+  0x20: { n: 'WriteProperty', g: 'call', pars: [{ n: 'Name', t: 'String' }, { n: 'Value', t: 'Variant' }, { n: 'DefaultValue', t: 'Variant?' }] },
+};
 export interface Member { n: string; g: 'get' | 'let' | 'set' | 'call'; proc?: Proc; pars?: { n: string; t: string }[]; t?: string; cls?: string; ctl?: VBControl }
 
 const USERCONTROL_CTL = 0x39c, PROPPAGE_CTL = 0x2f0;

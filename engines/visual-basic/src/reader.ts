@@ -63,7 +63,7 @@ export abstract class Reader {
       const z = x as E & { me?: number; ga?: number };
       if (x.k === 'var' && z.me !== undefined && !this.own?.fixed.has(z.me)) return off ? this.mine(z.me + off, t) : { ...x, t: t || x.t } as E;
       if (x.k === 'var' && z.ga !== undefined && !this.P.fixedAt.has(z.ga)) return off ? this.global(z.ga + off, t) : { ...x, t: t || x.t } as E;
-      if (x.k === 'var' && x.slot === undefined && x.n[0] !== '@' && !off && z.me === undefined && z.ga === undefined) return { ...x, t: t || x.t } as E; // a named variable
+      if (x.k === 'var' && x.slot === undefined && (x.n[0] !== '@' || x.n === '@Global') && !off && z.me === undefined && z.ga === undefined) return { ...x, t: t || x.t } as E; // a named variable
       if (x.k === 'fld' && /^f_/.test(x.n)) return { k: 'fld', o: x.o, n: `f_${hex(parseInt(x.n.slice(2), 16) + off)}`, t };
       return { k: 'fld', o: x, n: `f_${hex(off)}`, t };
     }
@@ -117,7 +117,7 @@ export abstract class Reader {
       const n = { 0x44: 'LBound', 0x48: 'UBound', 0x4c: 'Count' }[off];
       if (n) return this.give(this.pop(), { k: 'mem', o, n, a: [], g: 'get', t: 'I2' });
     }
-    let m: Member | undefined = P.member(iid ? undefined : cls, iid, off) ?? P.member(cls, undefined, off);
+    let m: Member | undefined = P.member(iid ? undefined : cls, iid, off) ?? (P.foreign(iid, cls) && !RUNTIME_IFACE[iid!] ? undefined : P.member(cls, undefined, off));
     const rt = (iid && RUNTIME_IFACE[iid]) || (cls === '_ErrObject' || o.k === 'call' && o.f === 'Err' ? ERR : cls === 'Collection' ? COLL : undefined);
     if (!m && rt?.[off]) {
       const [n, g, c] = rt[off];

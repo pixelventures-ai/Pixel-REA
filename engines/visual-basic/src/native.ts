@@ -1358,7 +1358,8 @@ export class NReader extends Reader {
     const c = cd ? this.raw() : I(0), n = c.k === 'i' ? c.v : 0, a: E[] = [];
     if (/Named/.test(r)) this.bad(`a call with named arguments at ${hex(this.va)} is not understood`);
     let v: E | undefined;
-    if (st && cd) { for (let k = 0; k < n; k++) a.unshift(this.take(16)[0]); v = this.take(16)[0]; } else if (st) v = /Ad$/.test(r) ? this.pop() : this.take(16)[0]; else for (let k = 0; k < n; k++) a.unshift(this.take(16)[0]);
+    // when a member with an index is set, the value lies on top
+    if (st && cd) { v = this.take(16)[0]; for (let k = 0; k < n; k++) a.unshift(this.take(16)[0]); } else if (st) v = /Ad$/.test(r) ? this.pop() : this.take(16)[0]; else for (let k = 0; k < n; k++) a.unshift(this.take(16)[0]);
     const e: E = { k: 'mem', o, n: name, a, g: res ? 'get' : 'call', t: 'Var' };
     if (st) this.set({ ...e, g: 'get' } as E, v!, { obj: /Ad$/.test(r) });
     else if (d) { this.giveV(d, e); return this.done(this.spOf(d)); }
