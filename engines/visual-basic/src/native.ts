@@ -21,7 +21,7 @@ import { printed } from './pcode.ts';
 
 /** What is known about a loaded pointer: `ptr` = it was read from the start of this object, so it may be the object's table; `pv` = it is the data pointer of this array. */
 /** What is known about where a number came from: the table of an object, the data of an array, or a part of an array's description. */
-interface Fact { ptr?: E; pv?: E; sure?: boolean; org?: [E, number]; as?: E }
+interface Fact { ptr?: E; pv?: E; sure?: boolean; org?: [E, number]; as?: E; exp?: E }
 const facts = (v: unknown): Fact => { const f = v as Fact | undefined, r: Fact = {}; if (f?.ptr) r.ptr = f.ptr; if (f?.pv) { r.pv = f.pv; r.sure = f.sure; } if (f?.org) r.org = f.org; const a = f?.as ?? (isPlace(v) ? v as E : undefined); if (a) r.as = a; return r; };
 const told = (f: (Fact & { cls?: string }) | undefined): string => (f ? [f.ptr && show(f.ptr), f.pv && show(f.pv), f.sure, f.org && show(f.org[0]) + f.org[1], f.as && show(f.as), f.cls].join('|') : '');
 const none = (f: Fact) => !f.ptr && !f.pv && !f.org && !f.as;
@@ -197,18 +197,23 @@ export class NReader extends Reader {
     }
     return t;
   }
+  /** Something about the whole routine, not about one pass over it. */
+  private odd(why: string) { if (!this.f.why.includes(why)) this.f.why.push(why); }
   private lentAt(x: number): boolean { for (const b of this.f.blocks.values()) for (const i of b.ins) if (i.mn === 'lea' && i.ops[1].disp === x && !i.ops[1].idx) return true; return false; }
   /** Every place on the frame that is written, and how. */
   private scan() {
     // a variable written in one piece and read byte by byte: which byte is which would be lost in the text
     const put = new Map<number, number>(), got = new Set<number>();
     for (const b of this.f.blocks.values()) for (const i of b.ins) i.ops.forEach((o, k) => {
-      if (o.t !== 'm' || o.idx || R32[o.base ?? ''] !== 'ebp' && R32[o.base ?? ''] !== 'esp' || R32[o.base!] === 'ebp' && !this.ebp || R32[o.base!] === 'esp' && i.mn !== 'mov') return;
+      if (o.t !== 'm' || o.idx || R32[o.base ?? ''] !== 'ebp' && R32[o.base ?? ''] !== 'esp' || R32[o.base!] === 'ebp' && !this.ebp || false) return;
       const x = o.disp ?? 0, key = R32[o.base!] === 'esp' ? x + 0x100000 : x;
       if (R32[o.base!] === 'ebp' && x >= 0) return;
       if (k === 0 && /^mov$/.test(i.mn)) put.set(key, Math.max(put.get(key) ?? 0, o.sz || 4)); else if ((o.sz || 4) < 4 && i.mn !== 'lea') got.add(key);
     });
-    if ([...got].some(x => !put.has(x) && [1, 2, 3].some(k => (put.get(x - k) ?? 0) === 4 && !this.lentAt(x)))) this.bad('a variable is written whole and read in parts');
+    // without a frame of its own the routine counts from a pointer that moves in fours
+    const free = [...got].filter(x => x >= 0x80000), small = new Set([...put].filter(([x, n]) => x >= 0x80000 && (n < 4 || x % 4)).map(([x]) => x % 4));
+    if (!this.ebp && free.some(x => x % 4 && !small.has(x % 4)) && [...put].some(([x, n]) => x >= 0x80000 && n === 4)) this.odd('a variable is written whole and read in parts');
+    if ([...got].some(x => !put.has(x) && [1, 2, 3].some(k => (put.get(x - k) ?? 0) === 4 && !this.lentAt(x)))) this.odd('a variable is written whole and read in parts');
     for (const b of this.f.blocks.values()) for (const i of b.ins) {
       const o = i.ops[0];
       if (i.mn === 'lea' && this.ebp && R32[i.ops[1].base ?? ''] === 'ebp' && !i.ops[1].idx) this.lent.add(i.ops[1].disp ?? 0);
@@ -647,6 +652,7 @@ export class NReader extends Reader {
       const k = show(e) + (e.t ?? ''); let t = done.get(k);
       const fact = facts(v);
       if (!t) { t = { ...this.tmp(e.t), cls: (e as { cls?: string }).cls } as E; done.set(k, t); this.out.push({ k: 'set', d: t, e, va: this.va }); }
+      if (e.k === 'bin' && some(e, x => !!(x as Fact).org)) fact.exp = e; // part of the way to an element of an array
       return v.k === 'b1' ? { k: 'b1', c: t } : { ...t, ...fact } as E;
     };
     for (const r of REGS) if (this.regs[r]) this.regs[r] = keep(this.regs[r]);
@@ -1383,6 +1389,7 @@ interface Term { c: number; f: E[] }
 /** An address as a sum of products: { terms, constant } */
 function terms(e: E): { t: Term[]; k: number } | undefined {
   if (e.k === 'i') return { t: [], k: e.v };
+  const exp = (e as Fact).exp; if (exp) return terms(exp);
   if (e.k === 'bin' && (e.op === '+' || e.op === '-')) { const a = terms(e.l), b = terms(e.r); if (!a || !b) return undefined; const s = e.op === '+' ? 1 : -1; return { t: merge([...a.t, ...b.t.map(x => ({ c: s * x.c, f: x.f }))]), k: a.k + s * b.k }; }
   if (e.k === 'bin' && e.op === '*') { const a = terms(e.l), b = terms(e.r); if (!a || !b || a.t.length * b.t.length > 40) return { t: [{ c: 1, f: [e] }], k: 0 }; const r: Term[] = []; for (const x of a.t) { for (const y of b.t) r.push({ c: x.c * y.c, f: [...x.f, ...y.f] }); if (b.k) r.push({ c: x.c * b.k, f: x.f }); } if (a.k) for (const y of b.t) r.push({ c: a.k * y.c, f: y.f }); return { t: merge(r), k: a.k * b.k }; }
   if (e.k === 'un' && e.op === '-') { const a = terms(e.e); return a && { t: a.t.map(x => ({ c: -x.c, f: x.f })), k: -a.k }; }
