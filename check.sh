@@ -39,9 +39,26 @@ result $? "both engines answered for one function"
 [ "$(grep -cE 'engine: (zword|ghidra)' "$WORK/fee.txt")" = 2 ] && [ "$(grep -cE '2500|0x9c4' "$WORK/fee.txt")" -ge 2 ]
 result $? "both found the known minimum fee (2500)"
 
-PROFILE='(version 1)(allow default)(deny network*)'
-! /usr/bin/sandbox-exec -p "$PROFILE" /usr/bin/curl -s -m 5 -o /dev/null https://example.com && grep -q '(deny network\*)' "$TOOL"
-result $? "zword's internet block holds"
+python3 -I - "$TOOL" "$WORK" >"$WORK/lock.txt" 2>&1 <<'PY'
+import importlib.util, os, pathlib, subprocess, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("tool", sys.argv[1]); tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+case = pathlib.Path(sys.argv[2]) / "locked"; case.mkdir()
+os.environ["PIXEL_REA_TEST_SECRET"] = "x"
+locked, env = tool.confine(case)
+runs = lambda *command: subprocess.run([*locked, *command], env=env, capture_output=True).returncode == 0
+outside = pathlib.Path.home() / ".pixel-rea" / "lock-test"
+checks = {
+    "internet blocked": not runs("/usr/bin/curl", "-s", "-m", "5", "-o", "/dev/null", "https://example.com"),
+    "own folder writable": runs("/usr/bin/touch", str(case / "x")),
+    "other folders not writable": not runs("/usr/bin/touch", str(outside)) and not outside.exists(),
+    "keys not readable": not runs("/bin/ls", str(pathlib.Path.home() / "Library/Keychains")),
+    "session variables not passed": "PIXEL_REA_TEST_SECRET" not in env,
+}
+for name, good in checks.items(): print("ok " if good else "NOT OK", name)
+sys.exit(not all(checks.values()))
+PY
+result $? "both engines are locked in: no internet, no writing outside the case, no reading keys"
 
 if [ "$BAD" = 0 ]; then echo; echo "ALL PASSED. Pixel-REA is ready on this Mac."; else
   echo; echo "SOMETHING FAILED. Details:"; tail -n 6 "$WORK"/*.txt; fi

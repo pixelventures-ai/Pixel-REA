@@ -7,3 +7,4 @@ that file for the full entry. Start here to get up to speed on the project.
 
 ## 2026-12-24
 - [WL-2026-12-24-001](./2026-12-24.md) — Pixel-REA built: zword first, Ghidra through REA for the rest — _feature/done_
+- [WL-2026-12-24-002](./2026-12-24.md) — Both engines locked in; cases matched on the whole SHA-256 — _fix/done_

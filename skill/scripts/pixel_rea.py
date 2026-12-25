@@ -60,6 +60,26 @@ def engine(name):
     return found
 
 
+def confine(folder, env=None):
+    """Command prefix and environment for an engine reading an untrusted file: no network, writes only in the case
+    folder, no access to keys and logins, and none of this session's own variables."""
+    quote = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    inside = lambda paths: " ".join(f"(subpath {quote(p)})" for p in paths)
+    private = [HOME / name for name in (".ssh", ".aws", ".gnupg", ".config", ".claude", ".claude.json", ".codex", ".cursor",
+                                        ".netrc", ".npmrc", ".git-credentials", "Library/Keychains", "Library/Mail",
+                                        "Library/Messages", "Library/Application Support")]
+    profile = ("(version 1)(allow default)"
+               "(deny network*)(allow network* (local unix-socket))(allow network* (remote unix-socket))"
+               f"(deny file-write*)(allow file-write* {inside([folder.resolve(), '/private/var/folders', HOME / 'Library/ghidra'])}"
+               " (regex #\"^/private/tmp/rea-\")"  # REA's own lock and session folders
+               " (literal \"/dev/null\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))"
+               f"(deny file-read* {inside(private)})"
+               # REA tracks the processes it starts with ps, which macOS never starts from inside a sandbox.
+               "(allow process-exec (literal \"/bin/ps\") (with no-sandbox))")
+    keep = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL") if k in os.environ}
+    return ["/usr/bin/sandbox-exec", "-p", profile], {**keep, **(env or {})}
+
+
 # ---------------------------------------------------------------- what kind of program is this?
 
 MACHINES = {0x14C: "x86 32-bit", 0x8664: "x86-64", 0x1C0: "ARM", 0x1C4: "ARM", 0xAA64: "ARM64"}
@@ -207,16 +227,13 @@ class Case:
     def base(self):
         return self.meta["info"]["elf_base"]
 
-    # -- zword, with no network and no writing outside the case folder
+    # -- both engines run behind confine()
     def zword(self, command, *args, check=True):
         subject = str(self.target.resolve()) if command in ASK_BY_PATH else self.meta["zword_id"]
-        quote = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
-        profile = ("(version 1)(allow default)(deny network*)(deny file-write*)"
-                   f"(allow file-write* (subpath {quote(self.dir.resolve())}) (literal \"/dev/null\") (literal \"/dev/tty\")"
-                   " (subpath \"/private/var/folders\"))")
-        run = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, engine("zword")["path"], command, subject,
-                              *args, *([] if command in NO_STORE else ["--store", str(self.store.resolve())])],
-                             capture_output=True, text=True, errors="replace")
+        locked, env = confine(self.dir)
+        run = subprocess.run([*locked, engine("zword")["path"], command, subject, *args,
+                              *([] if command in NO_STORE else ["--store", str(self.store.resolve())])],
+                             capture_output=True, text=True, errors="replace", env=env)
         if check and run.returncode:
             raise Stop(f"zword failed: {(run.stderr or run.stdout).strip()[-600:]}", 3)
         return run
@@ -224,9 +241,9 @@ class Case:
     # -- Ghidra through REA
     def rea(self, *args, minutes):
         rea = engine("rea")["path"]
-        env = dict(os.environ, GHIDRA_INSTALL_DIR=engine("ghidra")["path"], JAVA_HOME=engine("java")["path"])
-        env.setdefault("REA_GHIDRA_STARTUP_TIMEOUT_MS", str(minutes * 60_000))
-        child = subprocess.Popen([rea, *args, "--provider", "ghidra", "--format", "json"],
+        locked, env = confine(self.dir, {"GHIDRA_INSTALL_DIR": engine("ghidra")["path"], "JAVA_HOME": engine("java")["path"],
+                                         "REA_GHIDRA_STARTUP_TIMEOUT_MS": str(minutes * 60_000)})
+        child = subprocess.Popen([*locked, rea, *args, "--provider", "ghidra", "--format", "json"],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                  env=env, cwd=self.dir)
         try:
@@ -283,7 +300,7 @@ def find_case(path):
         raise Stop(f"No such file: {path}")
     digest = sha256(path)
     for folder in CASES.glob(f"*-{digest[:12]}"):
-        if (folder / "case.json").is_file():
+        if (folder / "case.json").is_file() and Case(folder).meta["sha256"] == digest:
             return Case(folder), digest
     return None, digest
 
@@ -299,21 +316,25 @@ def make_case(path, digest, info):
     path = Path(path)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", path.name)[:60].lstrip(".") or "program"
     folder = CASES / f"{safe}-{digest[:12]}"
+    if (folder / "case.json").is_file():  # another file whose SHA-256 starts the same way
+        folder = CASES / f"{safe}-{digest}"
     CASES.mkdir(parents=True, exist_ok=True, mode=0o700)
     folder.mkdir(exist_ok=True, mode=0o700)
     (folder / "target").mkdir(exist_ok=True)
     copy = folder / "target" / safe
-    if not copy.exists():
-        if info["kind"] == "macho-fat":
-            archs = subprocess.run(["/usr/bin/lipo", "-archs", str(path)], capture_output=True, text=True).stdout.split()
-            arch = next((a for a in ("arm64", "x86_64", "arm64e", "i386") if a in archs), None)
-            if arch is None:
-                raise Stop(f"No processor type in {path.name} that these engines read: {' '.join(archs)}", 4)
-            subprocess.run(["/usr/bin/lipo", str(path), "-thin", arch, "-output", str(copy)], check=True)
-            info["label"] += f" (reading the {arch} part)"
-        else:
-            shutil.copyfile(path, copy)
-        copy.chmod(0o400)
+    copy.unlink(missing_ok=True)  # left by an open that never finished
+    if info["kind"] == "macho-fat":
+        archs = subprocess.run(["/usr/bin/lipo", "-archs", str(path)], capture_output=True, text=True).stdout.split()
+        arch = next((a for a in ("arm64", "x86_64", "arm64e", "i386") if a in archs), None)
+        if arch is None:
+            raise Stop(f"No processor type in {path.name} that these engines read: {' '.join(archs)}", 4)
+        subprocess.run(["/usr/bin/lipo", str(path), "-thin", arch, "-output", str(copy)], check=True)
+        info["label"] += f" (reading the {arch} part)"
+    else:
+        shutil.copyfile(path, copy)
+        if sha256(copy) != digest:
+            raise Stop(f"{path.name} changed while it was being copied. Try again.")
+    copy.chmod(0o400)
     meta = {"source": str(path.resolve()), "sha256": digest, "target": safe, "info": info, "zword_id": sha256(copy),
             "engines": {name: engine(name)["version"] for name in ("zword", "rea", "ghidra")}, "ghidra": "not run"}
     (folder / "case.json").write_text(json.dumps(meta, indent=1))

@@ -10,6 +10,8 @@
 - `check.sh` passes all ten checks on the MacBook. It has not run on the Mac Studio yet.
 - `pixel-rea open / fill / show / ask / status`, tested on a 2010 32-bit Windows program, a Mac program and a Linux library.
 - A stopped `fill` leaves no Ghidra behind and continues when run again.
+- Both engines run locked in (`confine()` in the tool): no internet, writing only inside the case folder and temporary
+  folders, no reading keys or logins, none of the session's own variables. `check.sh` tries to break each rule.
 
 ## Known gaps
 
@@ -19,7 +21,6 @@
 | Visual Basic, PowerBuilder, FoxPro | No good route yet. Research it for the client's exact version |
 | No Delphi program tested | Compare both engines on the first one |
 | `callers` and `xrefs` come from zword only, so they are thin on 32-bit Windows | Grep `code/` for the function's address as well |
-| REA and Ghidra are not blocked from the internet (REA cannot start Ghidra under that block) | For a strict client, turn the network off during `fill` |
 | Program versions are not compared with each other | zword has a `diff` command that could be added |
 
 ## Decisions

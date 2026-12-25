@@ -110,6 +110,22 @@ class Merge(unittest.TestCase):
             self.assertIn("did not find", first("0x40.c"))
 
 
+class Cases(unittest.TestCase):
+    def test_a_case_is_matched_on_the_whole_fingerprint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            before, rea.CASES = rea.CASES, Path(folder) / "cases"
+            try:
+                program = Path(folder) / "app.exe"
+                program.write_bytes(pe())
+                digest = rea.sha256(program)
+                impostor = rea.CASES / f"app.exe-{digest[:12]}"
+                impostor.mkdir(parents=True)
+                (impostor / "case.json").write_text(json.dumps({"sha256": digest[:12] + "f" * 52, "target": "app.exe"}))
+                self.assertIsNone(rea.find_case(program)[0])
+            finally:
+                rea.CASES = before
+
+
 class Commands(unittest.TestCase):
     def test_ask_refuses_anything_that_changes_a_program(self):
         for command in ("patch", "patch-write", "annotate", "debug", "emulate", "types-define", "sweep-export"):
