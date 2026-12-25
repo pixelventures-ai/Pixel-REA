@@ -179,7 +179,7 @@ export class NReader extends Reader {
       const c = this.P.classRef(m.cls), g = m.addr;
       if (!c) continue;
       if (g?.k === 'i') this.P.globals.set(g.v >>> 0, { n: c.cls === '@Global' ? '@Global' : c.own && c.own.o.kind !== 'Class' ? c.own.o.name : (this.global(g.v >>> 0, 'Obj') as { n: string }).n, cls: c.cls === '@Global' ? '_Global' : c.cls });
-      else if (g?.k === 'sp') { this.classes.set(g.x, c.cls); this.types.set(g.x, 'Obj'); this.auto(this.slot(g.x), c.cls); }
+      else if (g?.k === 'sp') { this.autos.add(g.x); this.classes.set(g.x, c.cls); this.types.set(g.x, 'Obj'); this.auto(this.slot(g.x), c.cls); }
     }
   }
   /** A routine of a module that puts something in the result register on its way out, and does nothing else with it, is a function. */
@@ -588,7 +588,7 @@ export class NReader extends Reader {
     for (let k = 0; k < 16; k += 4) if (this.lent.has(x - k)) return false;
     return true;
   }
-  lent = new Set<number>();
+  lent = new Set<number>(); autos = new Set<number>();
   /** What the frame is known to hold: constants stored in this block, or on every way into it. */
   tabSlot = new Map<number, Fact>(); fr = new Map<number, E>(); taken = new Set<number>();
   load(o: Operand, t: Ty): X {
@@ -601,7 +601,7 @@ export class NReader extends Reader {
       if (v && (a.x < this.low || v.k === 'imp' || v.k === 'sp')) return v;
       if (a.x === 8 && this.isObj) return this.slot(8);
       if (a.x >= 8 && sz === 4 && this.byref.has(a.x) && !(a.x === 8 && this.isObj)) return { k: 'adr', e: this.slot(a.x) };
-      const c = this.fr.get(a.x); if (c && sz === 4 && a.x < 0) return c;
+      const c = this.autos.has(a.x) ? undefined : this.fr.get(a.x); if (c && sz === 4 && a.x < 0) return c; // an object declared As New is never the nothing it starts as
       if (this.hiddenRet && a.x === this.hiddenRet) return { k: 'adr', e: { k: 'var', n: this.proc.name, t: '' } };
       const q = sz === 4 ? this.tabSlot.get(a.x) : undefined;
       const w = this.slot(a.x, sz === 4 ? '' : t); return q ? { ...w, ...q } as E : a.x < 0 && sz === 4 && this.arrays.has(a.x - 0xc) ? { ...w, pv: this.slot(a.x - 0xc), sure: true } as E : w;

@@ -7,6 +7,7 @@ import type { Block, E, S } from './ir.ts';
 import { terms } from './native.ts';
 import type { NReader } from './native.ts';
 import type { Lifted } from './pcode.ts';
+import type { Proc } from './project.ts';
 
 /** Say a value more simply without changing it. */
 export function simple(e: E): E {
@@ -42,6 +43,11 @@ export const each = (b: Block, f: (e: E) => E) => {
   if (b.t.k === 'if') b.t.c = f(b.t.c); else if (b.t.k === 'on') b.t.e = f(b.t.e); else if (b.t.k === 'for') { b.t.a = b.t.a.map(f); b.t.ctr = f(b.t.ctr); }
 };
 
+/** A yes/no variable is given True or False, not -1 or 0. */
+export function trueFalse(L: Lifted, proc: Proc) {
+  for (const b of L.blocks) for (const s of b.s) if (s.k === 'set' && s.e.k === 'i' && (s.e.v === 0 || s.e.v === -1) && (s.d.k === 'var' && s.d.n === proc.name ? proc.ret === 'Boolean' : (s.d as { t?: string }).t === 'Bool')) s.e = { ...s.e, t: 'Bool' };
+}
+
 export function finish(L: Lifted, n: NReader) {
   for (const b of L.blocks) {
     // texts on their way to a Declare: write the text itself, not the converted copy
@@ -62,6 +68,7 @@ export function finish(L: Lifted, n: NReader) {
     if (b.t.k === 'if' && b.t.c.k === 'i') b.t = { k: 'go', to: b.t.c.v ? b.t.t : b.t.f };
   }
   halves(L);
+  trueFalse(L, n.proc);
   loops(L);
   plainArgs(L, n);
   arrays(L);

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Proves Pixel-REA works on this Mac, in about a minute: the rules, every engine on a small program with known
-# answers (ordinary code, .NET, Java, PowerBuilder and FoxPro), and the lock that keeps client files off the internet.
+# answers (ordinary code, .NET, Java, PowerBuilder, FoxPro and Visual Basic), and the lock that keeps client files off the internet.
 set -uo pipefail
 cd "$(dirname "$0")"
 TOOL="$PWD/skill/scripts/pixel_rea.py"
@@ -74,6 +74,31 @@ result $? "PowerBuilder 2019: a step that always runs is not shown inside an if"
   "$TOOL" find "$FOX" "un gusto saludarte" >"$WORK/fox-find.txt" 2>&1 && has "\.Saludar$" "$WORK/fox-find.txt" &&
   "$TOOL" show "$FOX" saludar >"$WORK/fox-show.txt" 2>&1 && has "IF NOT EMPTY\(LCNOMBRE\)" "$WORK/fox-show.txt"
 result $? "FoxPro: whole program recovered, and a text leads to the procedure that uses it"
+
+basic() { # basic LABEL FILE RAW_MARK: the source of WriteTenantFile is known, line by line
+  "$TOOL" open "$2" >"$WORK/$1.txt" 2>&1 && has "compiled to $1$" "$WORK/$1.txt" && [ "$(grep -c "not recovered: *0$" "$WORK/$1.txt")" = 2 ] &&
+    "$TOOL" find "$2" "Write error: " >"$WORK/$1-find.txt" 2>&1 && has "Form1.WriteTenantFile$" "$WORK/$1-find.txt"
+  result $? "Visual Basic ($1): whole program recovered, and a text leads to the routine that uses it"
+  "$TOOL" show "$2" WriteTenantFile --both >"$WORK/$1-show.txt" 2>&1 && has "^    Open filename For Output As #" "$WORK/$1-show.txt" &&
+    has "^    Print #.*, content;$" "$WORK/$1-show.txt" && has "\.Caption = \"Status: File written: \" & filename$" "$WORK/$1-show.txt" &&
+    has "^    WriteTenantFile = True$" "$WORK/$1-show.txt" && has "$3" "$WORK/$1-show.txt"
+  result $? "Visual Basic ($1): a routine reads as its source does, with its instructions beside it"
+}
+basic "p-code" tests/samples/visual-basic-6-p-code.sample "^[0-9a-f]{4}  VCallAd "
+basic "machine code" tests/samples/visual-basic-6-machine-code.sample "^[0-9a-f]{8}  call \[__vbaFileOpen\]"
+python3 -I - "$TOOL" tests/samples/visual-basic-6-p-code.sample "$WORK" >"$WORK/hostile.txt" 2>&1 <<'PY'
+import importlib.util, json, os, pathlib, subprocess, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("tool", sys.argv[1]); tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+data, work = pathlib.Path(sys.argv[2]).read_bytes(), pathlib.Path(sys.argv[3])
+bad = work / "hostile.exe"; bad.write_bytes(data.replace(b"\0Form1\0", b"\0../x1\0"))
+out = work / "deep" / "er"; out.mkdir(parents=True)
+run = subprocess.run([tool.engine("node")["path"], tool.engine("vbread")["path"], str(bad), str(out)], capture_output=True, text=True)
+names = [p["name"] for p in json.loads(run.stdout)["parts"]]
+print(names, os.listdir(work / "deep"), os.listdir(out))
+sys.exit(not ("../x1" in names and os.listdir(work / "deep") == ["er"] and len(os.listdir(out)) == len(names)))
+PY
+result $? "Visual Basic: a form named like a path cannot write outside its folder"
 
 python3 -I - "$TOOL" "$WORK" >"$WORK/lock.txt" 2>&1 <<'PY'
 import importlib.util, os, pathlib, subprocess, sys

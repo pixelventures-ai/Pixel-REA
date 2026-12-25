@@ -3,7 +3,8 @@
 
 Windows, Linux and Mac programs: zword (Rust) answers first because it takes seconds. When its answer is incomplete,
 Ghidra answers instead, driven through REA. .NET programs go to ILSpy and Java programs to Vineflower, which recover
-readable source files. PowerBuilder and FoxPro programs go to their own readers (pbread, in this repository, and FoxLift).
+readable source files. Visual Basic 5 and 6, PowerBuilder and FoxPro programs go to their own readers (vbread and pbread, in
+this repository, and FoxLift).
 Every program gets a private case folder outside any repository.
 
     pixel-rea open FILE            identify it and read all of it into code/ (--again after adding missing libraries;
@@ -11,7 +12,7 @@ Every program gets a private case folder outside any repository.
     pixel-rea fill FILE            Windows, Linux, Mac: Ghidra completes what zword could not
     pixel-rea find FILE TEXT       the code that uses a message, a name or an 0xaddress
     pixel-rea show FILE NAME       one function (name or 0xaddress), or one type, object or Type.member;
-                                   --both adds the second engine, or the raw instructions for .NET and Java
+                                   --both adds the second engine, or the raw instructions for .NET, Java and Visual Basic
     pixel-rea ask  FILE COMMAND .. Windows, Linux, Mac: any read-only zword question (callers, xrefs, pe-imports ...)
     pixel-rea status [FILE]        what is known about one case, or a list of all cases
 
@@ -47,7 +48,7 @@ ASK_BY_PATH = NO_STORE | {"decompile", "sweep-export"}  # the rest take zword's 
 
 
 ENGINES = {"native": ("zword", "rea", "ghidra"), "dotnet": ("ilspy", "netfx"), "java": ("vineflower", "java"),
-           "powerbuilder": ("pbread", "dotnet"), "foxpro": ("foxlift", "python")}
+           "powerbuilder": ("pbread", "dotnet"), "foxpro": ("foxlift", "python"), "vb": ("vbread", "node")}
 
 
 class Stop(Exception):
@@ -99,7 +100,7 @@ PROTECTED = {".vmp0": "VMProtect", ".vmp1": "VMProtect", ".themida": "Themida", 
 
 
 def identify(path):
-    """Read headers only. Returns kind, label, reader (native, dotnet, java, powerbuilder, foxpro, or None when
+    """Read headers only. Returns kind, label, reader (native, dotnet, java, powerbuilder, foxpro, vb, or None when
     nothing here reads it), notes, elf_base."""
     path = Path(path)
     if path.is_dir():
@@ -202,8 +203,10 @@ def _identify_pe(data):
         return _info("dotnet", ".NET program", "dotnet", _dotnet_notes(data, starts, clr))
     has = lambda pattern: re.search(pattern, data, re.I) is not None
     if has(rb"msvbvm[56]0\.dll"):
-        return _info("vb6", f"{label}, Visual Basic 5 or 6", "native",
-                     ["Visual Basic: much of the logic may be p-code or runtime calls, so expect gaps in both engines."])
+        if data.find(b"VB5!") >= 0:  # the header every Visual Basic 5 or 6 program carries
+            return _info("vb6", f"{label}, Visual Basic 5 or 6", "vb")
+        return _info("pe", label, "native", ["It loads the Visual Basic runtime but carries no Visual Basic header: hidden by a packer, or written in "
+                                             "something else."])
     if PB_LIBRARY.search(data):
         return _info("powerbuilder", "PowerBuilder program", "powerbuilder")
     ends = [sum(struct.unpack_from("<II", data, start + 16)) for start in starts]
@@ -316,6 +319,9 @@ class Case:
         elif tool == "pbread":
             command = [engine("dotnet")["path"], engine("pbread")["path"], *args]
             extra = {"DOTNET_ROLL_FORWARD": "LatestMajor", "DOTNET_EnableDiagnostics": "0"}
+        elif tool == "vbread":
+            command = [engine("node")["path"], "--max-old-space-size=4096", engine("vbread")["path"], *args]
+            extra = {"NODE_NO_WARNINGS": "1"}
         elif tool == "foxlift":
             command = [engine("python")["path"], "-m", "foxlift", *args]
             extra = {"PYTHONPATH": engine("foxlift")["path"], "PYTHONSAFEPATH": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
@@ -473,12 +479,14 @@ def write_code(case):
     return tally
 
 
-# ---------------------------------------------------------------- .NET, Java, PowerBuilder, FoxPro: whole source files
+# ---------------------------------------------------------------- .NET, Java, PowerBuilder, FoxPro, Visual Basic: whole source files
 
-READERS = {"dotnet": ("ilspy", ".cs"), "java": ("vineflower", ".java"), "powerbuilder": ("pbread", ".txt"), "foxpro": ("foxlift", ".prg")}
+READERS = {"dotnet": ("ilspy", ".cs"), "java": ("vineflower", ".java"), "powerbuilder": ("pbread", ".txt"), "foxpro": ("foxlift", ".prg"),
+           "vb": ("vbread", ".bas")}
 MANAGED = ("dotnet", "java")
+MARK = {"foxpro": "*", "vb": "'"}  # what starts a remark, where it is not //
 INNER_LIMIT = 4 << 30  # stop unpacking an archive that claims to hold more than this
-GAP_LINE = re.compile(r"^\s*(?:(?://|\*) INCOMPLETE: |\* \[compiled statement )", re.M)  # the second is FoxLift's own mark
+GAP_LINE = re.compile(r"^\s*(?:(?://|\*|') INCOMPLETE: |\* \[compiled statement )", re.M)  # the second is FoxLift's own mark
 PB_RELEASES = {79: "5", 114: "6", 146: "7", 166: "8", 193: "9", 196: "9", 238: "10", 283: "10.5", 315: "11", 316: "11", 319: "11.2",
                321: "11.5", 322: "11.5", 325: "12", 333: "12.5", 334: "12.5 or 12.6", 335: "2017", 336: "2018", 337: "2019",
                338: "2021", 339: "2022"}
@@ -586,6 +594,27 @@ def read_powerbuilder(case, fresh):
             text = (fresh / e["file"]).read_text(errors="replace")
             libraries = text.split("Entries ", 1)[0].splitlines()[1:]
             case.meta["loads"] = [m.group(1) for m in (re.match(r"\s*[0-9A-F]{4}:\s*(\S.*)", line) for line in libraries) if m]
+    return run, rows
+
+
+def read_vb(case, fresh):
+    run = case.managed("vbread", str(case.target.resolve()), str(fresh.resolve()))
+    reply = json.loads(run.stdout)
+    case.meta["release"] = f"Visual Basic 5 or 6, compiled to {reply['compiled']}"
+    case.meta["starts"] = reply["starts"]
+    case.meta["routines"] = {k: sum(p[k] for p in reply["parts"]) for k in ("routines", "unnamed", "incomplete")}
+    by_number = [n for n in reply["notes"] if "members are shown by" in n or "of library objects are shown by" in n]
+    case.meta["info"]["notes"] = [n for n in reply["notes"] if n not in by_number]
+    if by_number:
+        case.meta["info"]["notes"].append("It uses outside libraries (databases, files, extra controls) whose own files are needed for the names, so some of "
+                                          "their members are shown by position or number: Member_2C, DispID_5. decompiler.log lists the libraries.")
+    if reply["compiled"] == "machine code":
+        case.meta["info"]["notes"].insert(0, "Compiled to machine code: the compiler rearranged it, so it reads less like the original than p-code does. "
+                                             "Before you rely on a routine, compare it with its instructions (show --both).")
+    rows = []
+    for part in reply["parts"]:
+        gone = part["incomplete"]
+        rows.append((part["file"], "vbread", f"INCOMPLETE: {gone} of {part['routines']} routines have parts that could not be recovered" if gone else "complete"))
     return run, rows
 
 
@@ -714,7 +743,7 @@ def read_managed(case):
     fresh = case.dir / "code.new"
     shutil.rmtree(fresh, ignore_errors=True)
     fresh.mkdir()
-    run, rows = {"dotnet": read_dotnet, "java": read_java, "powerbuilder": read_powerbuilder, "foxpro": read_foxpro}[reader](case, fresh)
+    run, rows = {"dotnet": read_dotnet, "java": read_java, "powerbuilder": read_powerbuilder, "foxpro": read_foxpro, "vb": read_vb}[reader](case, fresh)
     (case.dir / "decompiler.log").write_text(run.stdout[-200_000:] + run.stderr[-200_000:])
     if not rows and not case.meta.get("inner"):
         raise Stop(f"{READERS[reader][0]} produced no source: {(run.stderr or run.stdout).strip()[-600:] or 'the program holds no code of its own'}", 3)
@@ -829,6 +858,29 @@ def fox_outline(lines):
     return found
 
 
+VB_START = re.compile(r"(?:Public|Private|Friend) (?:Static )?(?:Sub|Function|Property (?:Get|Let|Set)) (\w+)")
+
+
+def vb_outline(lines):
+    """Visual Basic files: the design of a form and its declarations, then one block for each routine."""
+    start = name = None
+    for i, line in enumerate(lines):
+        if name is None:
+            found = VB_START.match(line)
+            if found:
+                if start is None and any(x.strip() for x in lines[:i]):
+                    yield "design", 0, i - 1
+                start, name = i, found.group(1)
+        elif re.match(r"End (?:Sub|Function|Property)\s*$", line):
+            yield name, start, i
+            name = None
+    if start is None and lines:
+        yield "design", 0, len(lines) - 1
+
+
+OUTLINES = {"powerbuilder": marked_outline, "foxpro": fox_outline, "vb": vb_outline}
+
+
 def units(case):
     """Everything with a name, as (kind, file, full name, first line, last line, engine)."""
     reader = case.meta["info"]["reader"]
@@ -849,7 +901,7 @@ def units(case):
             thing = Path(where).name.split(".")[0]
             yield "type", where, thing, 0, len(lines) - 1, made_by
             if made_by != "original":
-                for name, first, last in marked_outline(lines) if reader == "powerbuilder" else fox_outline(lines):
+                for name, first, last in OUTLINES[reader](lines):
                     yield "member", where, f"{thing}.{name}", first, last, made_by
 
 
@@ -870,7 +922,7 @@ def space_of(lines):
 
 
 def managed_matches(case, wanted):
-    """The units a name refers to. PowerBuilder and FoxPro names ignore capitals; types win over members."""
+    """The units a name refers to. PowerBuilder, FoxPro and Visual Basic names ignore capitals; types win over members."""
     fold = (lambda x: x) if case.meta["info"]["reader"] in MANAGED else str.lower
     wanted = fold(re.sub(r"[+/]|\$(?=\w)", ".", wanted).strip(".") if case.meta["info"]["reader"] in MANAGED else wanted.strip("."))
     hits = [u for u in units(case) if fold(u[2]) == wanted or fold(u[2]).endswith("." + wanted)]
@@ -880,6 +932,8 @@ def managed_matches(case, wanted):
 def raw_instructions(case, full, member):
     """The instructions themselves (IL or Java bytecode) for a type, or for one member of it."""
     simple = full.rsplit(".", 1)[-1]
+    if case.meta["info"]["reader"] == "vb":
+        return case.managed("vbread", "--instructions", str(case.target.resolve()), full, member, check=False).stdout if member else ""
     if case.meta["info"]["reader"] == "dotnet":
         lines_of = {where: lines for where, lines, _ in source_files(case)}
         space = max((space_of(lines) for lines in lines_of.values() if full.startswith(space_of(lines) + ".")), key=len, default="")
@@ -921,7 +975,7 @@ def show_managed(case, a):
     label, parts, broken = owners[0], {}, 0
     for _, where, _, first, last, made_by in found:
         lines = (case.code / where).read_text(errors="replace").splitlines()
-        mark = "*" if reader == "foxpro" else "//"
+        mark = MARK.get(reader, "//")
         parts.setdefault(made_by, []).append(f"{mark} {where}:{first + 1}\n" + "\n".join(lines[first:last + 1]))
     if "original" in parts:
         emit(case, label, "original", "the maker's own source, found inside the program; check it is the same version",
@@ -930,7 +984,14 @@ def show_managed(case, a):
         text = "\n\n".join(parts[name]) + "\n"
         broken, unsure = managed_gaps(reader, text)
         emit(case, label, name, managed_state(broken, unsure), text, None, a.all, suffix)
-    if reader not in MANAGED:
+    if reader == "vb":
+        if (a.both or broken) and found[0][0] == "member" and not label.endswith(".design"):
+            raw = raw_instructions(case, *label.rsplit(".", 1))
+            if raw.strip():
+                emit(case, label, "raw", "the program's own instructions, not a guess", raw, None, a.all, ".txt")
+        elif a.both:
+            print("' Instructions are listed for one routine at a time: show Object.routine --both")
+    elif reader not in MANAGED:
         if a.both:
             print("// There is no second engine for this kind of program. Check it against how the program behaves.")
     elif a.both or broken:
@@ -1003,6 +1064,11 @@ def report_managed(case, t):
         print("  note: Most names are one or two letters: they were scrambled on purpose. Go by texts and what is called.")
     if t.get("original"):
         print(f"  THE MAKER'S OWN SOURCE is inside: {t['original']} file(s). Read those first (index.tsv marks them original).")
+    if case.meta.get("routines"):
+        r = case.meta["routines"]
+        print(f"  routines:                         {r['routines']}")
+        print(f"    with parts not recovered:       {r['incomplete']}")
+        print(f"    the program holds no name for:  {r['unnamed']}   (shown as Object_routineN)")
     print(f"  source files recovered:           {t.get('files', 0)}")
     print(f"    with parts not recovered:       {t.get('incomplete', 0)}")
     print(f"    with places marked as a guess:  {t.get('unsure', 0)}")

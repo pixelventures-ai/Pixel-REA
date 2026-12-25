@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sets up Pixel-REA on an Apple silicon Mac, from nothing: Java 21, Node, .NET, Python, REA, Ghidra, zword, ILSpy,
-# Vineflower, FoxLift, the PowerBuilder reader, the pixel-rea command, and the skill for Claude and Antigravity. Safe to run again; it skips whatever is already right.
+# Vineflower, FoxLift, the PowerBuilder and Visual Basic readers, the pixel-rea command, and the skill for Claude and Antigravity. Safe to run again; it skips whatever is already right.
 # Every download is pinned to one version and checked against the checksum written here.
 set -euo pipefail
 
@@ -33,6 +33,9 @@ FOXLIFT_DIR="$OPT/foxlift-$FOXLIFT_VERSION"
 # The PowerBuilder reader is built from this repository, so its version is a fingerprint of its files: any change rebuilds it.
 PBREAD_VERSION="$(cd "$REPO/engines/powerbuilder" && find src tables build.sh -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
 PBREAD_DIR="$OPT/pbread-$PBREAD_VERSION"
+# The Visual Basic reader also comes from this repository; Node runs it as it is, so installing it is a copy.
+VBREAD_VERSION="$(cd "$REPO/engines/visual-basic" && find src package.json -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
+VBREAD_DIR="$OPT/vbread-$VBREAD_VERSION"
 
 say() { printf '\n== %s\n' "$1"; }
 fail() { printf '\nSTOPPED: %s\n' "$1" >&2; exit 1; }
@@ -52,8 +55,15 @@ say "Java 21, Node, .NET and Python"
 JAVA_DIR="$(brew --prefix)/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
 [ -x "$JAVA_DIR/bin/java" ] || brew install openjdk@21
 command -v npm >/dev/null || brew install node
+find_node() { # the Visual Basic reader is TypeScript, which Node runs directly from 22.18 on
+  for n in "$(command -v node)" "$(brew --prefix)/bin/node"; do
+    if [ -x "$n" ] && "$n" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || a === 22 && b >= 18 ? 0 : 1)'; then echo "$n"; return 0; fi
+  done
+  return 1
+}
+NODE="$(find_node)" || { brew install node || brew upgrade node; NODE="$(find_node)" || fail "Node 22.18 or newer is needed. Run: brew upgrade node"; }
 "$JAVA_DIR/bin/java" -version 2>&1 | head -1
-echo "node $(node --version)"
+echo "node $("$NODE" --version)"
 find_dotnet() { # any Homebrew .NET that can run ILSpy (version 10 or newer)
   for d in "$(brew --prefix)/opt/dotnet@10/libexec/dotnet" "$(brew --prefix)/opt/dotnet/libexec/dotnet"; do
     if [ -x "$d" ] && "$d" --list-runtimes | grep -qE '^Microsoft\.NETCore\.App [1-9][0-9]\.'; then echo "$d"; return 0; fi
@@ -81,7 +91,7 @@ if [ ! -x "$ZWORD_DIR/zword" ]; then
 fi
 "$ZWORD_DIR/zword" --version
 
-say "ILSpy $ILSPY_VERSION, Vineflower $VINEFLOWER_VERSION, FoxLift $FOXLIFT_VERSION and the PowerBuilder reader"
+say "ILSpy $ILSPY_VERSION, Vineflower $VINEFLOWER_VERSION, FoxLift $FOXLIFT_VERSION, and the PowerBuilder and Visual Basic readers"
 NUGET=https://api.nuget.org/v3-flatcontainer
 if [ ! -f "$ILSPY_DIR/ilspycmd.dll" ]; then
   fetch "$NUGET/ilspycmd.any/$ILSPY_VERSION/ilspycmd.any.$ILSPY_VERSION.nupkg" "$ILSPY_SHA256" ilspy.zip
@@ -112,8 +122,15 @@ if [ ! -f "$PBREAD_DIR/pbread.dll" ]; then
   mkdir -p "$PBREAD_DIR"
   cp "$WORK"/pbread/* "$PBREAD_DIR/"
 fi
+if [ ! -f "$VBREAD_DIR/src/main.ts" ]; then
+  mkdir -p "$WORK/vbread"
+  cp -R "$REPO/engines/visual-basic/src" "$REPO/engines/visual-basic/package.json" "$WORK/vbread/"
+  for old in "$OPT"/vbread-*; do if [ -f "$old/src/main.ts" ]; then rm -rf "$old"; fi; done
+  mv "$WORK/vbread" "$VBREAD_DIR"
+fi
 PYTHONPATH="$FOXLIFT_DIR" PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m foxlift --version
 echo "PowerBuilder reader $PBREAD_VERSION"
+echo "Visual Basic reader $VBREAD_VERSION"
 DOTNET_ROLL_FORWARD=LatestMajor "$DOTNET" "$ILSPY_DIR/ilspycmd.dll" --disable-updatecheck --version | head -1
 "$JAVA_DIR/bin/java" -jar "$VINEFLOWER_DIR/vineflower.jar" --help 2>&1 | head -1 | tr -d '='
 
@@ -164,7 +181,9 @@ cat >"$STATE/config.json" <<EOF
  "vineflower": {"version": "$VINEFLOWER_VERSION", "path": "$VINEFLOWER_DIR/vineflower.jar"},
  "python": {"version": "$("$PYTHON" -c 'import platform; print(platform.python_version())')", "path": "$PYTHON"},
  "foxlift": {"version": "$FOXLIFT_VERSION", "path": "$FOXLIFT_DIR"},
- "pbread": {"version": "$PBREAD_VERSION", "path": "$PBREAD_DIR/pbread.dll"}
+ "pbread": {"version": "$PBREAD_VERSION", "path": "$PBREAD_DIR/pbread.dll"},
+ "node": {"version": "$("$NODE" --version | tr -d v)", "path": "$NODE"},
+ "vbread": {"version": "$VBREAD_VERSION", "path": "$VBREAD_DIR/src/main.ts"}
 }
 EOF
 

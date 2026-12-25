@@ -44,7 +44,7 @@ class Identify(unittest.TestCase):
     def test_windows_families(self):
         for data, kind, native in (
             (pe(), "pe", "native"), (pe(0x8664), "pe", "native"), (pe(clr=0x2000), "dotnet", "dotnet"),
-            (pe(tail=b"MSVBVM60.DLL"), "vb6", "native"), (pe(tail=b"pbvm90.dll"), "powerbuilder-native", "native"),
+            (pe(tail=b"MSVBVM60.DLL VB5!"), "vb6", "vb"), (pe(tail=b"MSVBVM60.DLL"), "pe", "native"), (pe(tail=b"pbvm90.dll"), "powerbuilder-native", "native"),
             (pe(tail=b"pbvm90.dll HDR*PowerBuilder 0600"), "powerbuilder", "powerbuilder"),
             (pe(tail="HDR*".encode() + "PowerBuilder".encode("utf-16le")), "powerbuilder", "powerbuilder"), (pe(sections=("UPX0", "UPX1")), "pe-packed", None),
             (pe(sections=(".text", ".vmp0")), "pe-protected", None)):
@@ -226,6 +226,12 @@ class OtherOutlines(unittest.TestCase):
                                "desk.properties": ("DEFINE CLASS desk AS form", 'Caption = "Desk"'),
                                "desk.Init": ("PROCEDURE Init", "? 1"), "desk.Total": ("FUNCTION Total(a)", "RETURN a")})
 
+    def test_visual_basic(self):
+        text = ["VERSION 5.00", "Begin VB.Form Form1", "End", "", "Private Sub cmdPay_Click()", "    Pay 5", "End Sub", "",
+                "Public Property Get Total() As Currency", "    Total = m_34", "End Property"]
+        self.assertEqual(list(rea.vb_outline(text)), [("design", 0, 3), ("cmdPay_Click", 4, 6), ("Total", 8, 10)])
+        self.assertEqual(list(rea.vb_outline(["Attribute VB_Name = \"Empty\""])), [("design", 0, 0)])
+
     def test_a_form_is_written_out_with_its_code(self):
         fields = [("PLATFORM", "C", 8), ("CLASS", "M", 4), ("BASECLASS", "M", 4), ("OBJNAME", "M", 4), ("PARENT", "M", 4),
                   ("PROPERTIES", "M", 4), ("METHODS", "M", 4), ("OBJCODE", "M", 4)]
@@ -263,6 +269,7 @@ class Managed(unittest.TestCase):
         self.assertEqual(rea.managed_gaps("dotnet", "//IL_0001: Unknown result type (might be due to invalid IL)"), (0, 1))
         self.assertEqual(rea.managed_gaps("java", "// $VF: Couldn't be decompiled\n// $VF: Unable to simplify"), (1, 1))
         self.assertEqual(rea.managed_gaps("powerbuilder", "    // INCOMPLETE: x\n    a.UNNAMED_0002 = 1"), (1, 1))
+        self.assertEqual(rea.managed_gaps("vb", "    ' INCOMPLETE: x\n    a = \"' INCOMPLETE: \"\n    ' fine"), (1, 0))
         self.assertEqual(rea.managed_gaps("foxpro", "* [compiled statement 174, 63 bytes]\n* INCOMPLETE: x\n* fine"), (2, 0))
         self.assertIn("INCOMPLETE", rea.managed_state(1, 0))
         self.assertEqual(rea.managed_state(0, 0), "complete")
