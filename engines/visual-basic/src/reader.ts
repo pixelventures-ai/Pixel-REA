@@ -60,6 +60,9 @@ export abstract class Reader {
       if (x.k === 'ix' && off === 0 && !this.recs.has(show(x.a))) return { ...x, t };
       if (x.k === 'ix') this.recs.add(show(x.a));
       if (x.k === 'var' && x.n.startsWith('@g')) return this.global(parseInt(x.n.slice(2), 16) + off, t);
+      const z = x as E & { me?: number; ga?: number };
+      if (x.k === 'var' && z.me !== undefined && !this.own?.fixed.has(z.me)) return off ? this.mine(z.me + off, t) : { ...x, t: t || x.t } as E;
+      if (x.k === 'var' && z.ga !== undefined && !this.P.fixedAt.has(z.ga)) return off ? this.global(z.ga + off, t) : { ...x, t: t || x.t } as E;
       if (x.k === 'fld' && /^f_/.test(x.n)) return { k: 'fld', o: x.o, n: `f_${hex(parseInt(x.n.slice(2), 16) + off)}`, t };
       return { k: 'fld', o: x, n: `f_${hex(off)}`, t };
     }
@@ -137,7 +140,7 @@ export abstract class Reader {
       m.pars.forEach((q, k) => {
         const L = libType(q.t);
         const v = L.dw === 1 ? this.pop() : this.take(4 * L.dw)[0];
-        if (k === m!.pars!.length - 1 && L.out && (m!.g === 'get' || this.isOut(v))) { ret = v; rt2 = L.ty; rc = L.cls; } else a.push(this.arg(this.strip(L.out ? v : this.as(v, L.ty))));
+        if (k === m!.pars!.length - 1 && L.out && (m!.g === 'get' || q.n === 'retval' || this.isOut(v))) { ret = v; rt2 = L.ty; rc = L.cls; } else a.push(this.arg(this.strip(L.out ? v : this.as(v, L.ty))));
       });
       if (m.g === 'let' || m.g === 'set') { const v = a.pop()!; return void this.set({ k: 'mem', o: deref, n: m.n, a, g: 'get', t: libType(m.pars[m.pars.length - 1].t).ty }, v, { obj: m.g === 'set' }); }
       const x: E = { k: 'mem', o: deref, n: m.n, a, g: m.g === 'get' ? 'get' : 'call', t: rt2, cls: rc };

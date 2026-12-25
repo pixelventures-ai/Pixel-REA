@@ -393,6 +393,7 @@ def world(parts):
                     if w and m.group(1).lower() in('public','global'): shared.setdefault('*',set()).add(w.group(1).lower())
         shared[k]=mine
         for x in body:
+            if '(' in x[2]: byval.setdefault(('optional',x[0].lower()),[bool(re.match(r'(?i)\s*optional\b',y)) for y in x[2][x[2].find('(')+1:].split(',')])
             if '(' in x[2]: byval.setdefault(x[0].lower(),[bool(re.match(r'(?i)\s*(optional\s+)?byval\b',y)) for y in x[2][x[2].find('(')+1:].split(',')])
     def size(t,d=0):
         if t in BASIC: return BASIC[t]

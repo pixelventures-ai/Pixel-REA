@@ -74,6 +74,7 @@ class Eq:
                 if n in('varptr','objptr') and len(a)==1 and s.key(a[0],rec,env): return ('call',('nm',n),(('ref',s.key(a[0],rec,env)),))
                 if n in('len','lenb') and len(a)==1 and not rec and s.key(a[0],rec,env) in s.A.recs: return ('n',s.A.recs[s.key(a[0],rec,env)][0])
                 if n in PURE and n not in s.A.fn: return ('call',('nm',n),tuple(s.ev(x,rec,env,st) for x in a))
+                if n not in s.A.fn and n not in judge.FUNCS and '_routine' not in n and not any(n in v for v in s.B.alias.values()): return ('get',('nm',n),'()',st['ver'],tuple(s.ev(x,rec,env,st) for x in a)) # one of a group of controls
                 return s.act(e,rec,env,st)
             if f[0]=='mem' and f[1][0]=='id' and f[1][1] in s.A.mods and f[2] in s.A.fn: return s.act(('call',('id',f[2]),a),rec,env,st)
             if f[0]=='mem' and s.key(f,rec,env) is None:
@@ -121,7 +122,7 @@ class Eq:
     def act(s,e,rec,env,st):
         n=e[1][1]; v=tuple(s.ev(x,rec,env,st) for x in e[2]); return s.event(('f',n,v),e,rec,env,st)
     def event(s,x,e,rec,env,st):
-        st['q'].append((x,e,st['ver'])); r=('c',st['no']); st['no']+=1; st['ver']+=1; st['mem']+=1
+        st['q'].append((x,e,st['ver'])); r=('c',st['no']); st['no']+=1; st['ver']+=0 if x[:2]==('f','createobject') or x[0]=='new' else 1; st['mem']+=1
         return r
     # ---- one statement: its effects go to the queue, its values to the variables ---------------------------
     def do(s,x,rec,env,st):
@@ -131,12 +132,16 @@ class Eq:
             v=s.ev(x[2],rec,env,st)
             if q is not None:
                 while v[0]=='conv' and v[1] in('cstr','cint','clng','cbyte','csng','cdbl','cbool','ccur','cdate') : v=v[2]
+                w=s.key(x[2],rec,env)
                 for z in [z for z in env if z.startswith(q+'.')]: del env[z]
+                if w and w!=q: # a record copied whole takes its fields along
+                    for z in [z for z in env if z.startswith(w+'.')]: env[q+z[len(w):]]=env[z]
                 env[q]=v; return
             if t[0]=='call': b=s.ev(t[1],rec,env,st); a=tuple(s.ev(y,rec,env,st) for y in t[2]); st['q'].append((('put',b,a,v),x,st['ver'])); st['no']+=1; s.wrote(b,rec,st); return
             if t[0]=='mem': o=s.ev(t[1],rec,env,st); st['q'].append((('prop',o,t[2],v),x,st['ver'])); st['ver']+=1; st['no']+=1; return
             st['q'].append((('prop',('nm','me'),t[1],v),x,st['ver'])); st['ver']+=1; st['no']+=1; return
         if k=='do':
+            if rec and x[1][0]=='call' and x[1][1][0]=='mem' and not x[1][2] and x[1][1][2] in judge.DEFAULTS: s.ev(x[1][1],rec,env,st); return # a value that is read and not used
             e=x[1] if x[1][0]=='call' else ('call',x[1],()); st['stmt']=e; s.ev(e,rec,env,st); st['stmt']=None; return
         if k=='redim':
             for y in x[2]:
@@ -487,6 +492,8 @@ class Eq:
         k=x[0]
         if k=='f':
             if not (x[1]==y[1] or y[1] in s.B.alias.get(x[1],()) or re.match(r'^(event\d+|ordinal_|function_|raiseevent)',y[1])): raise Bad(why())
+            n,opt=len(x[2]),s.decl.get(('optional',x[1]),[])
+            if len(y[2])>n and len(opt)==len(y[2]) and all(opt[n:]) and all(v[0] in('n','s','miss','nul') or v[0]=='in' and re.match(r'^var_',v[1]) for v in y[2][n:]): s.note('an argument the source leaves out'); y=y[:2]+(y[2][:n],)
             s.obs(x[2],y[2],why,ex,ey)
         elif k=='m':
             if x[2]!=y[2] and not re.match(r'^(member|dispid)_',y[2]): raise Bad(why())

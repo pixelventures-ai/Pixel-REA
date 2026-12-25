@@ -20,6 +20,7 @@ export function simple(e: E): E {
       if (l.k === 'bin' && (l.op === '-' || l.op === '+') && l.r.k === 'i' && (e.op === '=' || e.op === '<>') && l.t !== 'R8') return f(BIN(e.op, l.l, I(l.op === '-' ? e.r.v + l.r.v : e.r.v - l.r.v, e.r.t), 'Bool'));
       if (l.k === 'i') { const a = l.v, b = e.r.v; const v = { '=': a === b, '<>': a !== b, '<': a < b, '>': a > b, '<=': a <= b, '>=': a >= b }[e.op]; return I(v ? -1 : 0, 'Bool'); }
     }
+    if (e.k === 'bin' && e.op === '-' && e.r.k === 'call' && e.r.f === '@high' && e.l.k === 'bin' && e.l.op === 'Xor' && show(e.l.r) === show(e.r) && show(e.l.l) === show(e.r.a[0])) return CALL('Abs', [e.l.l], e.l.l.t);
     if (e.k === 'bin' && e.op === '@raw') return e.l;
     if (e.k === 'un' && e.op === 'Not' && e.e.k === 'bin' && NOT[e.e.op] && e.e.t === 'Bool') return negate(e.e);
     return e;
@@ -88,6 +89,17 @@ function plainArgs(L: Lifted, n: NReader) {
 /** For Each, and For with a Variant or Currency counter: the runtime keeps these loops. */
 function loops(L: Lifted) {
   const by = new Map(L.blocks.map(b => [b.id, b]));
+  // "did the loop start or go on?" asked in one place for both: the question goes back to where it was answered
+  for (const b of L.blocks) {
+    if (b.t.k !== 'if' || b.s.length) continue;
+    const t = b.t, vars = new Set<string>(); walk(t.c, x => { if (x.k === 'var') vars.add(x.n); });
+    if (vars.size !== 1) continue;
+    const [v] = vars, ways = L.blocks.filter(q => q.t.k === 'go' && q.t.to === b.id);
+    const last = (q: Block) => { const s = q.s[q.s.length - 1]; return s?.k === 'set' && s.d.k === 'var' && s.d.n === v && s.e.k === 'call' && /^@(for|each|next)$/.test(s.e.f) ? s.e : undefined; };
+    let reads = 0; for (const q of L.blocks) { if (q !== b) each(q, e => { walk(e, x => { if (x.k === 'var' && x.n === v) reads++; }); return e; }); }
+    if (!ways.length || !ways.every(last) || reads !== ways.length || L.blocks.some(q => q !== b && !ways.includes(q) && 'to' in q.t && q.t.to === b.id)) continue;
+    for (const q of ways) { const c = last(q)!; q.s.pop(); q.t = { k: 'if', c: map(t.c, x => (x.k === 'var' && x.n === v ? c : undefined)), t: t.t, f: t.f }; }
+  }
   for (const b of L.blocks) {
     if (b.t.k !== 'if') continue;
     let c = b.t.c, yes = b.t.t, no = b.t.f;
