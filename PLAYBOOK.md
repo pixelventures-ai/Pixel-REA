@@ -6,7 +6,8 @@ prove the result behaves the same. Decompiling is the quick part. Finding the ri
 ## 1. Before touching a file
 
 - Ahmed has the client's written permission, and a lawyer has confirmed the client may do this. A vendor going out of
-  business does not end its copyright, and licence terms differ. **If he has not said this is settled, ask him once.**
+  business does not end its copyright, and licence terms differ. **If he has not said this is settled, ask him once**, in the same reply as your first findings. Reading may
+  start meanwhile; nothing goes back to the client before he answers.
 - Get the program from the client's own install, with every DLL and data file beside it, plus the version in use. Old
   servers often hold several copies with similar names; the registry and shortcuts show which one really runs.
 - Learn the question: which weakness, which screen, which calculation, which file or database. A job with no question
@@ -28,6 +29,10 @@ prove the result behaves the same. Decompiling is the quick part. Finding the ri
 | Visual Basic 5 or 6 | Expect gaps. The database, screens and reports may tell more than the code |
 | PowerBuilder, FoxPro | Needs a dedicated decompiler. Research one for that version before promising anything |
 
+**Then check whether it is a known program.** `ask FILE find-string "Copyright"` and `ask FILE resources` usually give a
+name, version and maker. If it is open source, or built on open source, get that source at that version and read it
+instead: it is far better than any decompiled text. Known weaknesses are listed by name and version too.
+
 Write down the SHA-256 that `open` stores in the case folder, so there is never doubt about which file was studied.
 
 ## 3. Find the functions that matter
@@ -36,10 +41,14 @@ Do **not** read functions in address order, and do **not** hand hundreds to an A
 inventing. Start from something real and walk outward.
 
 1. Pick an anchor the client can see: an error message, a report title, a table name, a file name, a menu label.
-2. `pixel-rea ask FILE find-string "that text"` gives the function that uses it.
-3. `callers` and `callees` walk up and down from there. Expect thousands of functions to shrink to a few dozen.
+2. `pixel-rea find FILE "that text"` lists the functions that use it. Run `fill` first on 32-bit Windows: before that,
+   the list can name the wrong function.
+3. Walk up with `pixel-rea find FILE 0xADDRESS` (every function that mentions this one) and down by reading what it calls.
+   Expect thousands of functions to shrink to a few dozen.
 4. If text gives nothing: `pe-imports` and `xrefs` on the calls that must be involved (database, file, network, crypto).
-5. Search the merged code directly: `grep -rl "0x9c4" ~/.pixel-rea/cases/<case>/code/`
+5. If nothing calls a function, it is probably called through a table (common in C++). `find` prints the
+   `ask FILE search-bytes ...` command that locates the table; then `find` the table's address.
+6. Search the merged code directly: `grep -rl "0x9c4" ~/.pixel-rea/cases/<case>/code/`
 
 ## 4. Understand them
 
@@ -75,6 +84,6 @@ keep or delete their files, then act on it: the case folders are in `~/.pixel-re
 
 ## Where a job's notes live
 
-`~/.pixel-rea/jobs/<client>-<system>/JOB.md` on the Mac doing the job: the question, permission, files and SHA-256s, the
+`~/.pixel-rea/jobs/<client>-<system>/JOB.md` on the Mac doing the job (use the program's name when no client was named): the question, permission, files and SHA-256s, the
 function table, decisions, and what is next. Update it as you go, so a new session can continue. These notes are not
 backed up by this repository; ask Ahmed where the client's copy should go.

@@ -17,8 +17,8 @@ If `pixel-rea` is missing, use `~/.local/bin/pixel-rea`. If that is missing too,
 ```sh
 pixel-rea open FILE                          # what is it? reads every function; seconds
 pixel-rea fill FILE                          # Ghidra completes it; run in the background
-pixel-rea ask  FILE find-string "text seen on screen"
-pixel-rea ask  FILE callers  NAME_OR_0xADDRESS
+pixel-rea find FILE "text seen on screen"    # which functions use it
+pixel-rea find FILE 0xADDRESS                # which functions mention this one
 pixel-rea show FILE NAME_OR_0xADDRESS        # best answer; --both for both engines, --all for long ones
 ```
 
@@ -27,10 +27,11 @@ pixel-rea show FILE NAME_OR_0xADDRESS        # best answer; --both for both engi
 - **Before `fill` has finished**, `show` on an incomplete function starts Ghidra for that one alone: about a minute for a
   small program, longer for a large one. After it, answers are instant.
 - **Search everything at once:** `code/` in the case folder has one file per function from the better engine, and
-  `index.tsv` lists address, engine and state. Use grep on them rather than reading functions one by one.
+  `index.tsv` lists every address, engine and state. Use grep on them rather than reading functions one by one.
 - `ask` runs read-only zword questions: find-function, find-string, function-at, functions, symbols, strings, callers,
   callees, caller-args (`--arg 1` is the first), xrefs, search-bytes, search-insns, search-const, instructions-at,
-  metadata, classes, class, pe-imports, pe-exports, resources, inspect. Add `--limit` and `--offset` to page lists.
+  metadata, classes, class, pe-imports, pe-exports, resources, inspect. Lists page with `--limit` and `--offset`;
+  `instructions-at` takes `--count` (up to 64). Replies are JSON on one line.
 
 ## Reading an answer
 
@@ -38,8 +39,9 @@ The first line says it all: `engine: zword | complete`, `engine: ghidra | zword 
 
 - **`complete` means zword had no known gap. It does not mean correct.** For anything that decides money, access or
   safety, use `--both` and compare. Where they disagree, `ask FILE instructions-at 0x...` shows the machine code.
-- **An empty result is not proof.** `callers` and `xrefs` come from zword, which can miss calls made through tables or
-  pointers, and on 32-bit Windows it does not know most functions. Also grep `code/` for the function's address.
+- **Prefer `find` to `ask find-string`, `callers` and `xrefs`.** Those three are zword alone. On 32-bit Windows it does not
+  know most functions and can name the wrong one, because it guesses where a function ends. `find` uses the merged code.
+- **An empty result is not proof.** A function called through a table has no direct caller. `find` prints how to look for one.
 - Ghidra names an unnamed function `FUN_00401000`; zword says `sub_401000`. Same function. In Linux libraries Ghidra's text
   shows addresses 0x100000 higher; the file names in `code/` are already matched up.
 - Exit codes: 2 bad request, 3 an engine failed, 4 not a job for these engines (the message says what to use).

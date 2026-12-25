@@ -110,6 +110,24 @@ class Merge(unittest.TestCase):
             self.assertIn("did not find", first("0x40.c"))
 
 
+class Find(unittest.TestCase):
+    def test_users_come_from_the_merged_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "case.json").write_text(json.dumps({"target": "x", "info": {"elf_base": 0}}))
+            (folder / "code").mkdir()
+            bodies = {"0x401aa2": "int FUN_00401aa2(void)\n{ return 0x148a4b4; }\n",
+                      "0x401be5": "int FUN_00401be5(void)\n{ p = s_Can_not_open_0048a4b4; }\n",
+                      "0x402000": 'int sub_402000(void)\n{ say("Can not open" /* 0x48a4b4 */); }\n',
+                      "0x403000": 'int named(void)\n{ say("Can not open file"); }\n'}
+            for where, body in bodies.items():
+                (folder / "code" / f"{where}.c").write_text("// engine: ghidra | x\n" + body)
+            (folder / "index.tsv").write_text("address\tengine\tstate\n" + "".join(f"{w}\tghidra\tx\n" for w in bodies))
+            case = rea.Case(folder)
+            self.assertEqual([(w, n) for w, n, *_ in rea.users_of(case, 0x48A4B4, "Can not open")],
+                             [("0x401be5", "FUN_00401be5"), ("0x402000", "sub_402000"), ("0x403000", "named")])
+
+
 class Cases(unittest.TestCase):
     def test_a_case_is_matched_on_the_whole_fingerprint(self):
         with tempfile.TemporaryDirectory() as folder:

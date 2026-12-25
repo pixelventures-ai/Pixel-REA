@@ -6,6 +6,7 @@ instead, driven through REA. Every program gets a private case folder outside an
 
     pixel-rea open FILE            identify it, read every function with zword, write code/
     pixel-rea fill FILE            run Ghidra on the whole program and replace incomplete functions
+    pixel-rea find FILE TEXT       which functions use a message, or an 0xaddress
     pixel-rea show FILE FUNCTION   best answer for one function (name or 0xaddress); --both for both engines
     pixel-rea ask  FILE COMMAND .. any read-only zword question (callers, callees, find-string, xrefs ...)
     pixel-rea status [FILE]        what is known about one case, or a list of all cases
@@ -388,7 +389,7 @@ def write_code(case):
                 continue
             tally["ghidra_only"] += 1
             put(address, "ghidra", "zword did not find this function", text)
-    (case.dir / "index.tsv").write_text("".join(sorted(index, key=lambda row: int(row.split("\t")[0], 16))))
+    (case.dir / "index.tsv").write_text("address\tengine\tstate\n" + "".join(sorted(index, key=lambda row: int(row.split("\t")[0], 16))))
     shutil.rmtree(case.code, ignore_errors=True)
     fresh.rename(case.code)
     case.meta["tally"] = tally
@@ -461,7 +462,7 @@ def cmd_show(a):
         if reply.get("complete_text") is False and reply.get("next_offset"):
             why.append("its text was cut at the size limit")
     else:
-        why = [f"zword gave no code ({reply.get('status')}: {str(reply.get('message', ''))[:200]})"]
+        why = [f"zword has no function here ({reply.get('status')})"]
     label = f"{a.function}" + (f" at 0x{address:x}" if address is not None else "")
     failed = None
     if why or a.both:
@@ -493,6 +494,49 @@ def emit(case, label, engine, state, text, address, everything):
         print(f"// ... {len(lines) - SHOW_LINES} more lines in the file above (or use --all)")
 
 
+def users_of(case, address, text=None):
+    """Functions whose merged code mentions an address or a text. zword's own list can name the wrong function in old
+    32-bit programs, because it guesses where a function ends; the merged code has Ghidra's boundaries."""
+    places = {address, address + case.base}
+    seek = r"(?:0x|_)0*(?:" + "|".join(f"{p:x}" for p in places) + r")(?![0-9a-fA-F])"
+    if text:
+        shown = text[:60].replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+        seek += "|" + re.escape('"' + shown)
+    seek = re.compile(seek, re.I if not text else 0)
+    for row in (case.dir / "index.tsv").read_text().splitlines()[1:]:
+        where, engine_name, state = row.split("\t")
+        body = (case.code / f"{where}.c").read_text(errors="replace").partition("\n")[2]
+        if int(where, 16) != address and seek.search(body):
+            name = re.search(r"^[A-Za-z_][^\n;={}]*?([A-Za-z_][\w:.~]*)\s*\(", body, re.M)
+            yield where, name.group(1) if name else "", engine_name, state
+
+
+def cmd_find(a):
+    case = need_case(a.file)
+    if re.fullmatch(r"0x[0-9a-fA-F]+", a.text):
+        spots, more = [(int(a.text, 16), None)], False
+    else:
+        reply = json.loads(case.zword("find-string", a.text, "--limit", "32").stdout)
+        spots = [(int(s["address"], 16), s["text"]) for s in reply.get("strings", [])]
+        more = bool(reply.get("next_offset"))
+    if not spots:
+        print("That text is not in the program as plain text. Try part of it, or another anchor: some programs keep "
+              "messages in resources (ask FILE resources) or in a separate file.")
+    for address, text in spots:
+        print(f"0x{address:x}" + (f"  {json.dumps(text[:160])}" if text else ""))
+        found = list(users_of(case, address, text))
+        for where, name, engine_name, state in found:
+            print(f"    used by {where}  {name}  [{engine_name}; {state}]")
+        if not found:
+            width = 4 if "32-bit" in case.meta["info"]["label"] else 8
+            print("    no function names it directly. It may be reached through a table: ask FILE search-bytes "
+                  f"\"{address.to_bytes(width, 'little').hex(' ')}\", then find the address that returns")
+    if more:
+        print("More texts match than are shown. Use a longer piece of the text.")
+    if case.meta["ghidra"] != "done":
+        print("WARNING: Ghidra has not read this whole program yet, so functions can be missing or wrong here. Run fill, then ask again.")
+
+
 def cmd_ask(a):
     if a.command not in ASK:
         raise Stop(f"ask only runs questions that read: {', '.join(sorted(ASK))}")
@@ -520,6 +564,7 @@ def main(argv=None):
     s = sub.add_parser("show"); s.add_argument("file"); s.add_argument("function")
     s.add_argument("--both", action="store_true"); s.add_argument("--all", action="store_true")
     s.add_argument("--minutes", type=int, default=30); s.set_defaults(run=cmd_show)
+    s = sub.add_parser("find"); s.add_argument("file"); s.add_argument("text"); s.set_defaults(run=cmd_find)
     s = sub.add_parser("ask"); s.add_argument("file"); s.add_argument("command"); s.add_argument("rest", nargs=argparse.REMAINDER)
     s.set_defaults(run=cmd_ask)
     s = sub.add_parser("status"); s.add_argument("file", nargs="?"); s.set_defaults(run=cmd_status)

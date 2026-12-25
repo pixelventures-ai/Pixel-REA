@@ -18,7 +18,7 @@ result $? "test program built"
 
 "$TOOL" open "$WORK/orders" >"$WORK/open.txt" 2>&1
 result $? "zword read the whole program"
-"$TOOL" ask "$WORK/orders" find-string "fee %d" >"$WORK/ask.txt" 2>&1 && has "_main" "$WORK/ask.txt"
+"$TOOL" find "$WORK/orders" "fee %d" >"$WORK/find.txt" 2>&1 && has "used by .*main" "$WORK/find.txt"
 result $? "a text on screen leads to the function that uses it"
 python3 -I - "$TOOL" >"$WORK/names.txt" 2>&1 <<'PY'
 import importlib.util, subprocess, sys

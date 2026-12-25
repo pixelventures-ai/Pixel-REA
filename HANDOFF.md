@@ -8,8 +8,10 @@
   Ghidra download and building its Mac decompiler. Java, Node, Homebrew and Apple's tools were already there, so installing
   those was **not** rehearsed.
 - `check.sh` passes all ten checks on the MacBook. It has not run on the Mac Studio yet.
-- `pixel-rea open / fill / show / ask / status`, tested on a 2010 32-bit Windows program, a Mac program and a Linux library.
+- `pixel-rea open / fill / find / show / ask / status`, tested on a 2010 32-bit Windows program, a Mac program and a Linux library.
 - A stopped `fill` leaves no Ghidra behind and continues when run again.
+- Cold start: a fresh Claude given only this repository and "go look at the repo" set itself up and correctly answered a
+  question about the Windows program. Everything it tripped on is fixed.
 - Both engines run locked in (`confine()` in the tool): no internet, writing only inside the case folder and temporary
   folders, no reading keys or logins, none of the session's own variables. `check.sh` tries to break each rule.
 
@@ -20,7 +22,7 @@
 | .NET and Java are recognised, not read | Install ILSpy or Vineflower for that job; add it to the tool if it comes up twice |
 | Visual Basic, PowerBuilder, FoxPro | No good route yet. Research it for the client's exact version |
 | No Delphi program tested | Compare both engines on the first one |
-| `callers` and `xrefs` come from zword only, so they are thin on 32-bit Windows | Grep `code/` for the function's address as well |
+| `ask callers`, `xrefs` and `find-string` are zword alone, and can name the wrong function on 32-bit Windows | Use `find`, which reads the merged code |
 | Program versions are not compared with each other | zword has a `diff` command that could be added |
 
 ## Decisions

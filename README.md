@@ -27,7 +27,7 @@ Tell Claude what you want to know about the program. By hand:
 | `pixel-rea open FILE` | Says what the program is and reads every function (seconds) |
 | `pixel-rea fill FILE` | Ghidra completes the rest (minutes; hours for very large programs) |
 | `pixel-rea show FILE FUNCTION` | The best answer for one function; `--both` shows both engines |
-| `pixel-rea ask FILE find-string "Invoice total"` | Finds the code behind something seen on screen |
+| `pixel-rea find FILE "Invoice total"` | Finds the code behind something seen on screen |
 | `pixel-rea status` | Lists every program opened on this Mac |
 
 Everything from a job stays in `~/.pixel-rea/` on that Mac. It is not copied to your other computer or to GitHub.
