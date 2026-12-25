@@ -63,7 +63,8 @@ export function routinesOf(P: Program): Map<Proc, Flow> {
   const reach = (s: number, end: number): number => { try { const f = new Tracer(P, s, end, () => 0, () => undefined, new Map()).run(); let m = s; for (const b of f.blocks.values()) for (const i of b.ins) m = Math.max(m, i.va + i.len); return m; } catch { return s + 1; } };
   // the exit code of a routine reads through the frame that routine set up; a routine of its own sets one up first
   const borrows = (s: number): boolean => { let va = s; for (let k = 0; k < 12 && img.isMapped(va); k++) { const i = decode(img.bytes, img.offsetOf(va), va), o = i.ops; if (i.bad || i.mn === 'push' && o[0].t === 'r' && R32[o[0].r!] === 'ebp') return false; if (o.some(x => x.t === 'm' && R32[x.base ?? ''] === 'ebp')) return true; if (o[0]?.t === 'r' && R32[o[0].r!] === 'ebp' || /^(ret|j|call)/.test(i.mn)) return false; va += i.len; } return false; };
-  const sound = (s: number, end: number): boolean => { if (borrows(s)) return false; try { const f = new Tracer(P, s, end, () => 0, () => undefined, new Map()).run(); if (!f.framed && [...f.blocks.values()].some(b => b.ins.some(i => i.mn === 'mov' && i.ops[0].t === 'r' && R32[i.ops[0].r!] === 'esp' && i.ops[1].t === 'r' && R32[i.ops[1].r!] === 'ebp'))) return false; return !f.why.some(w => !w.startsWith('the stack')) && [...f.blocks.values()].some(b => b.end === 'ret' || b.end === 'dead') && f.blocks.size > 0; } catch { return false; } };
+  const trap = (s: number): boolean => { const i = decode(img.bytes, img.offsetOf(s), s), o = i.ops[0]; return i.mn === 'call' && /ErrorOverflow|GenerateBoundsError|FPException/.test((o?.t === 'm' && !o.base && P.importAt(o.disp! >>> 0)) || (o?.t === 'j' && P.importAt(o.v!)) || ''); };
+  const sound = (s: number, end: number): boolean => { if (borrows(s) || trap(s)) return false; try { const f = new Tracer(P, s, end, () => 0, () => undefined, new Map()).run(); if (!f.framed && [...f.blocks.values()].some(b => b.ins.some(i => i.mn === 'mov' && i.ops[0].t === 'r' && R32[i.ops[0].r!] === 'esp' && i.ops[1].t === 'r' && R32[i.ops[1].r!] === 'ebp'))) return false; return !f.why.some(w => !w.startsWith('the stack')) && [...f.blocks.values()].some(b => b.end === 'ret' || b.end === 'dead') && f.blocks.size > 0; } catch { return false; } };
   let at = lo; const done = new Set<number>();
   while (at < hi) {
     const known = [...starts].filter(s => s >= at).sort((a, b) => a - b)[0] ?? hi;
@@ -87,7 +88,7 @@ export function routinesOf(P: Program): Map<Proc, Flow> {
     at = Math.max(s + 1, reach(s, nx));
   }
   w.starts = [...starts].sort((a, b) => a - b);
-  place(P, w.starts);
+  w.starts = place(P, w.starts);
   const endOf = new Map(w.starts.map((s, k) => [s, w.starts[k + 1] ?? hi]));
   const argsOf = (t: number): number => {
     const have = w.args.get(t); if (have !== undefined) return have;
@@ -107,7 +108,11 @@ export function routinesOf(P: Program): Map<Proc, Flow> {
 }
 
 /** Routines of standard modules have no record that says whose they are; the parts of a program stand in order. */
-function place(P: Program, starts: number[]) {
+function place(P: Program, starts: number[]): number[] {
+  const { img } = P, drop = new Set<number>();
+  // every address some instruction names: a call, or a routine handed to someone
+  const named = new Set<number>(); for (let k = 0; k < starts.length; k++) { let va = starts[k]; const end = starts[k + 1] ?? P.p.codeEnd; while (va < end && img.isMapped(va)) { const x = decode(img.bytes, img.offsetOf(va), va); for (const o of x.ops) if ((o.t === 'j' && x.mn === 'call' || o.t === 'i') && o.v! !== starts[k]) named.add(o.v! >>> 0); va += x.len || 1; } }
+  const framed = (s: number) => img.u8(s) === 0x55 && img.u16(s + 1) === 0xec8b;
   const byObj = (k: number) => P.procs.get(k)?.obj ?? -1;
   let i = 0;
   while (i < starts.length) {
@@ -115,7 +120,7 @@ function place(P: Program, starts: number[]) {
     let j = i;
     while (j < starts.length && byObj(starts[j]) < 0) j++;
     const before = i ? byObj(starts[i - 1]) : -1, after = j < starts.length ? byObj(starts[j]) : P.objs.length;
-    const run = starts.slice(i, j);
+    let run = starts.slice(i, j);
     let mods = P.objs.filter(o => o.o.kind === 'Module' && o.o.index > before && o.o.index < after);
     if (!mods.length) mods = P.objs.filter(o => o.o.kind === 'Module');
     // code that belongs to a form or class but is reached only by its own calls stays with it
@@ -124,6 +129,29 @@ function place(P: Program, starts: number[]) {
     // each module says how many routines it has, not counting the functions it declares from elsewhere
     const count = mods.map(m => Math.max(0, m.o.methodCount - m.o.pcodeMethodCount)), exact = count.reduce((x, y) => x + y, 0) === run.length;
     if (exact) { let k = 0; mods.forEach((m, q) => { for (let z = 0; z < count[q]; z++, k++) { const have = P.procs.get(run[k]); if (have) have.obj = m.o.index; else P.procs.set(run[k], { key: run[k], obj: m.o.index, name: '', known: false, kind: 'private', order: 0 }); } }); i = j; continue; }
+    const most = count.reduce((x, y) => x + y, 0);
+    if (most && run.length > most) { // more than the program says there are: the shortest pieces nobody calls are leftovers of the code around them
+      const extra = run.filter(s => !named.has(s) && !framed(s)).sort((a, b) => ((starts[starts.indexOf(a) + 1] ?? P.p.codeEnd) - a) - ((starts[starts.indexOf(b) + 1] ?? P.p.codeEnd) - b)).slice(0, run.length - most);
+      for (const s of extra) drop.add(s);
+      run = run.filter(s => !drop.has(s));
+      if (run.length === most) { let k = 0; mods.forEach((m, q) => { for (let z = 0; z < count[q]; z++, k++) { const have = P.procs.get(run[k]); if (have) have.obj = m.o.index; else P.procs.set(run[k], { key: run[k], obj: m.o.index, name: '', known: false, kind: 'private', order: 0 }); } }); i = j; continue; }
+    }
+    if (most && run.length <= most && mods.length > 1) { // routines nobody uses were left out when the program was linked: in order, no part may get more than it says it has
+      const N = run.length, own = run.map(s => { const u = uses[starts.slice(i, j).indexOf(s)]; return mods.map(m => Math.min(3, u.get(m.o.index) ?? 0)); });
+      // best[k] = the best score when the first k routines are placed, for the parts looked at so far
+      let best = Array<number>(N + 1).fill(-Infinity); best[0] = 0; const from: number[][] = [];
+      let sum = 0;
+      mods.forEach((_, q) => {
+        sum += count[q]; const next = Array<number>(N + 1).fill(-Infinity), back = Array<number>(N + 1).fill(0);
+        for (let a = 0; a <= N; a++) { if (best[a] === -Infinity) continue; let v = best[a]; for (let n = 0; n <= count[q] && a + n <= N; n++) { if (n) v += own[a + n - 1][q]; const z = v - Math.abs((a + n) / N - sum / most) * 0.5; if (z > next[a + n]) { next[a + n] = z; back[a + n] = a; } } }
+        best = next; from.push(back);
+      });
+      if (best[N] > -Infinity) {
+        let b = N; for (let q = mods.length - 1; q >= 0; q--) { const a = from[q][b]; for (let k = a; k < b; k++) { const have = P.procs.get(run[k]); if (have) have.obj = mods[q].o.index; else P.procs.set(run[k], { key: run[k], obj: mods[q].o.index, name: '', known: false, kind: 'private', order: 0 }); (P.procs.get(run[k]) as { guessed?: boolean }).guessed = true; } b = a; }
+        P.notes.push(`${most - N} routines that nothing uses were left out when the program was built. So which of ${mods.map(m => m.o.name).join(', ')} a routine without a name belongs to is worked out from its place and the data it uses, and may be wrong near the edges`);
+        i = j; continue;
+      }
+    }
     if (mods.length > 1) P.notes.push(`which of ${mods.map(m => m.o.name).join(', ')} some routines belong to is worked out from the data they use`);
     let at = 0;
     run.forEach((s, k) => {
@@ -135,6 +163,7 @@ function place(P: Program, starts: number[]) {
     i = j;
   }
   for (const o of [...P.objs.map(x => x.o), { index: -1, name: 'Program' }]) { let n = 0; for (const q of [...P.procs.values()].filter(q => q.obj === o.index).sort((a, b) => a.key - b.key)) { q.order = ++n; if (!q.known) q.name = `${o.name}_routine${n}`; } }
+  return starts.filter(x => !drop.has(x));
 }
 function next(P: Program, a: number): number { let r = a + 0x10000; for (const o of P.objs) if (o.o.modulePublicVA > a) r = Math.min(r, o.o.modulePublicVA); return r; }
 
@@ -1139,7 +1168,7 @@ export class NReader extends Reader {
     const fn = obj ? q.isFunc ?? this.hiddenOf(q) : a.length > 0 && this.isOut(a[0]) && !q.args && this.firstIsResult(q);
     if (obj && !q.isFunc && q.kind !== 'event' && a.length) this.w.maybe.set(q.key, (this.w.maybe.get(q.key) ?? true) && this.isOut(a[a.length - 1]));
     if (fn) ret = obj ? a.pop() : a.shift();
-    if (a.length) a = this.spread(a);
+    if (a.length) a = this.spread(this.joinVariants(a));
     // raw bits handed over where the routine works with a Single
     const takes = this.w.takes.get(q.key); if (takes && !q.args) a = a.map((x, k) => (takes.get(k) === 'R4' ? this.asSingle(x) : x)); else if (q.args) a = a.map((x, k) => (q.args![k]?.t === 'Single' ? this.asSingle(x) : x));
     a = a.map(x => this.arg(x));
@@ -1156,6 +1185,15 @@ export class NReader extends Reader {
   watch?: { key: number; n: string };
   /** Native code holds a Single constant as raw bits. */
   as(e: E, t: Ty): E { return t === 'R4' && e.k === 'i' && e.t !== 'R4' ? FLT(e.v) : e; }
+  /** A Variant handed over by value goes in four pieces: four neighbours on the frame are one variable. */
+  private joinVariants(a: E[]): E[] {
+    const r: E[] = [], at = (e: E | undefined) => (e?.k === 'var' && e.slot !== undefined && e.slot < 4000 && e.slot !== 8 ? e.slot : undefined);
+    for (let k = 0; k < a.length; k++) {
+      const s = at(a[k]);
+      if (s !== undefined && [1, 2, 3].every(q => at(a[k + q]) === s + 4 * q)) { r.push(s < 0 ? this.variant({ k: 'sp', x: s }) : this.whole(s)); k += 3; } else r.push(a[k]);
+    }
+    return r;
+  }
   private asSingle(x: E): E { const v = x.k === 'adr' && x.e.k === 'var' && x.e.slot !== undefined ? this.fr.get(x.e.slot) : x; return v?.k === 'i' ? this.as(v, 'R4') : x; }
   /** The address of a Variant the code has just put together: a type word, nothing in the next four bytes, and the value after that. */
   private boxed(x: E): E {

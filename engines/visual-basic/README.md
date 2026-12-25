@@ -52,8 +52,8 @@ On 2026-12-25 it printed:
 ```
 p-code, every statement on every path: 82 programs, 983 routines: same 971, different 7, unread 5
 p-code, by meaning: 82 programs, 983 routines: same 941, different 33, unread 5, too large 4
-machine code, by meaning: 88 programs, 959 routines: same 770, different 137, marked 43, unread 8, too large 1
-machine code of the programs held back, by meaning: 3 programs, 217 routines: same 145, different 47, marked 24, unread 1
+machine code, by meaning: 88 programs, 1010 routines: same 807, different 146, marked 48, unread 8, too large 1
+machine code of the programs held back, by meaning: 3 programs, 263 routines: same 157, different 74, marked 31, unread 1
 ```
 
 **Do not ship a change that lowers a "same" number.** `judge.py` compares every statement on every path and suits P-code.

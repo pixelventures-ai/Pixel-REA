@@ -84,7 +84,9 @@ export function write(P: Program, r: Routine): string[] {
   if (r.shape) list(r.shape.nodes, 1); else why.push('its jumps could not be written out');
 
   const lines: string[] = [];
-  const a = proc.args?.map(x => `${x.opt ? 'Optional ' : ''}${x.ref || x.ary ? '' : 'ByVal '}${x.n}${x.ary ? '()' : ''} As ${x.cls ? x.cls.replace(/^_/, '') : x.t}`) ?? [...r.names].filter(([o]) => o >= 8).sort((p, q) => p[0] - q[0]).map(([o, n]) => n + (VBT[r.types.get(o) ?? ''] ? ` As ${VBT[r.types.get(o)!]}` : ''));
+  // a Variant handed over by value takes four places; the three behind it are no arguments of their own
+  const said = (n: string) => body.some(l => new RegExp(`\\b${n}\\b`).test(l));
+  const a = proc.args?.map(x => `${x.opt ? 'Optional ' : ''}${x.ref || x.ary ? '' : 'ByVal '}${x.n}${x.ary ? '()' : ''} As ${x.cls ? x.cls.replace(/^_/, '') : x.t}`) ?? [...r.names].filter(([o, n]) => o >= 8 && !([4, 8, 12].some(k => r.types.get(o - k) === 'Var') && !said(n))).sort((p, q) => p[0] - q[0]).map(([o, n]) => n + (VBT[r.types.get(o) ?? ''] ? ` As ${VBT[r.types.get(o)!]}` : ''));
   const ret = r.isFunc ? ` As ${proc.ret ?? VBT[r.types.get(-9999) ?? ''] ?? 'Variant'}` : '';
   lines.push(`${proc.kind === 'public' || proc.kind === 'main' ? 'Public' : 'Private'} ${word}${proc.prop ? ' ' + proc.prop : ''} ${proc.name}(${a.join(', ')})${ret}`);
   if (!proc.known) lines.push("    ' The program holds no name for this routine.");

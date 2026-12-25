@@ -65,25 +65,28 @@ function fixedLines(P: Program, o: Obj): string[] {
   });
 }
 
-export interface Part { file: string; name: string; kind: string; routines: number; unnamed: number; incomplete: number }
+export interface Part { file: string; name: string; kind: string; routines: number; unnamed: number; incomplete: number; missing: number; guessed: boolean }
 const EXT: Record<string, string> = { Form: 'frm', MDIForm: 'frm', Module: 'bas', Class: 'cls', UserControl: 'ctl', PropertyPage: 'pag', UserDocument: 'dob', Designer: 'dsr' };
 
 export function writeAll(src: string, out: string): { P: Program; parts: Part[] } {
   const P = new Program(new Uint8Array(readFileSync(src)));
   mkdirSync(out, { recursive: true });
   const used = new Set<string>(), parts: Part[] = [], text = P.p.isPCode ? readPcode(P) : readNative(P);
-  const put = (name: string, kind: string, index: number, ext: string, head: string[], list: [Proc, string[]][]) => {
+  const put = (name: string, kind: string, index: number, ext: string, head: string[], list: [Proc, string[]][], says = 0) => {
     const file = fileFor(name, index, ext, used);
     list.sort((a, b) => a[0].order - b[0].order);
     writeFileSync(join(out, file), [...head, ...list.flatMap(([, t]) => [...t, ''])].join('\n'));
-    parts.push({ file, name, kind, routines: list.length, unnamed: list.filter(([q]) => !q.known).length, incomplete: list.filter(([, t]) => t.some(l => /^\s*' INCOMPLETE: /.test(l))).length });
+    parts.push({ file, name, kind, routines: list.length, unnamed: list.filter(([q]) => !q.known).length, incomplete: list.filter(([, t]) => t.some(l => /^\s*' INCOMPLETE: /.test(l))).length, missing: P.p.isPCode ? Math.max(0, says - list.length) : 0, guessed: list.some(([q]) => !!(q as { guessed?: boolean }).guessed) });
   };
-  for (const o of P.objs) put(o.o.name, o.o.kind, o.o.index, EXT[o.o.kind] ?? 'bas', [(o.form?.frm ?? '').replace(/\r\n/g, '\n').replace(/Attribute VB_Name = .*\n?/, ''), `Attribute VB_Name = "${o.o.name}"`, '', ...[...o.vars.values()].filter(v => !o.fixed.has(v.off)).map(v => `Public ${v.n} As ${v.cls ?? v.t}`), ...fixedLines(P, o), ''], [...text].filter(([q]) => q.obj === o.o.index));
+  for (const o of P.objs) put(o.o.name, o.o.kind, o.o.index, EXT[o.o.kind] ?? 'bas', [(o.form?.frm ?? '').replace(/\r\n/g, '\n').replace(/Attribute VB_Name = .*\n?/, ''), `Attribute VB_Name = "${o.o.name}"`, '', ...[...o.vars.values()].filter(v => !o.fixed.has(v.off)).map(v => `Public ${v.n} As ${v.cls ?? v.t}`), ...fixedLines(P, o), ''], [...text].filter(([q]) => q.obj === o.o.index), claimed(o));
   // code that no part of the program lays claim to is still code
   const known = new Set(P.objs.map(o => o.o.index)), rest = [...text].filter(([q]) => !known.has(q.obj));
   if (rest.length) put('Unplaced', 'Module', -1, 'bas', ["' Which part of the program these routines belong to is not known.", ''], rest);
   return { P, parts };
 }
+
+/** How many routines a part says it has, without what it declares from other libraries. */
+const claimed = (o: Obj): number => { const n = o.o.methodCount - o.o.pcodeMethodCount; return n > 0 && n < 20000 ? n : 0; };
 
 function main(a: string[]) {
   if (a[0] === '--instructions' && a.length === 4) return void process.stdout.write(instructions(new Program(new Uint8Array(readFileSync(a[1]))), a[2], a[3]) + '\n');

@@ -613,8 +613,10 @@ def read_vb(case, fresh):
                                              "Before you rely on a routine, compare it with its instructions (show --both).")
     rows = []
     for part in reply["parts"]:
-        gone = part["incomplete"]
-        rows.append((part["file"], "vbread", f"INCOMPLETE: {gone} of {part['routines']} routines have parts that could not be recovered" if gone else "complete"))
+        gone, lost = part["incomplete"], part["missing"]
+        state = [f"{gone} of {part['routines']} routines have parts that could not be recovered"] if gone else []
+        state += [f"the program says there are {lost} more routines, which were not found"] if lost else []
+        rows.append((part["file"], "vbread", "INCOMPLETE: " + "; ".join(state) if state else "complete"))
     return run, rows
 
 

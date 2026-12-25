@@ -49,8 +49,8 @@ entry with its engine and state. Use grep there rather than reading pieces one b
 ## Visual Basic 5 and 6
 
 - **`open` says how it was compiled, and that decides how far to trust the text.** P-code comes back almost exactly: in
-  tests 98.8 percent of routines did the same as their source. Machine code is a strong draft: 67 to 80 percent proved, most
-  gaps are marked, but perhaps one routine in twenty is wrong without a mark.
+  tests 98.8 percent of routines did the same as their source. Machine code is a strong draft: 60 to 80 percent proved, most
+  gaps are marked, but perhaps one routine in ten to twenty is wrong without a mark.
 - So for machine code, **check every routine you rely on with `show OBJECT.ROUTINE --both`**, which prints its instructions
   under it. Read the calls, constants and jumps against the text. Runtime calls name themselves (`__vbaStrCmp`, `rtcMidCharVar`).
 - `show` takes an object, `Object.routine` (`frmLogin.cmdOK_Click`), or `Object.design` for the controls and their settings.

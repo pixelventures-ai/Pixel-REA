@@ -13,7 +13,7 @@
 - **PowerBuilder 5 to 2022 (own reader) and FoxPro (FoxLift)**, added the same day. Proved against public programs with their
   source: [docs/engine-tests-powerbuilder-foxpro-2026-12-24.md](docs/engine-tests-powerbuilder-foxpro-2026-12-24.md).
 - **Visual Basic 5 and 6 (own reader)**, added 2026-12-25. Compared with the source of public programs: P-code 98.8 percent of
-  routines proved the same; machine code 80 percent, and 67 percent on three programs held back, with most gaps marked:
+  routines proved the same; machine code 80 percent, and 60 percent on three programs held back, with most gaps marked:
   [docs/engine-tests-visual-basic-2026-12-25.md](docs/engine-tests-visual-basic-2026-12-25.md).
 - **Antigravity** uses the same skill through `~/.gemini/config/skills/pixel-rea`. Tested with `agy` 1.6.3: from a plain
   question it found the skill by itself, followed the call into a second DLL and answered correctly. Not tried in the app
@@ -32,7 +32,7 @@
 | Scrambled .NET or Java is noticed, not unscrambled | Go by texts and calls. Purpose-made cleaners exist; research one for that scrambler |
 | C++/CLI files: only the .NET part is read | REA with Ghidra reads the rest, without the lock |
 | .NET 5 and later in one single file | ILSpy can unpack it (`--dump-package`); add it when a client has one |
-| Visual Basic compiled to machine code: perhaps one routine in twenty is wrong without a mark | `show OBJECT.ROUTINE --both` for every routine that matters. `engines/visual-basic/proof/run.py --show 50` lists what to improve |
+| Visual Basic compiled to machine code: perhaps one routine in ten to twenty is wrong without a mark | `show OBJECT.ROUTINE --both` for every routine that matters. `engines/visual-basic/proof/run.py --show 50` lists what to improve |
 | Visual Basic: members of outside libraries (ADO databases, the file system object, extra controls) are shown by position | Look the position up in that library's documentation. Best next step: read the names from the library's own file when it is beside the program |
 | Visual Basic 5: one control was read, but no version 5 program with source was found to prove it | Treat it like machine code: check what matters |
 | Visual Basic 4 and older | Not read. A different file format |
@@ -53,4 +53,5 @@
 ## Next
 
 1. On the other Mac: clone (or `git pull`), `./install.sh`, `./check.sh`.
-2. A first real program. Its gaps decide what gets built next, not this list.
+2. Visual Basic, if a job needs it: names for ADO and other common libraries, read from the library's own file.
+3. A first real program. Its gaps decide what gets built next, not this list.

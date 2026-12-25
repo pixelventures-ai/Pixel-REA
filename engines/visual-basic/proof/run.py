@@ -40,11 +40,14 @@ def projects(root, path):
 def read(job):
     root, path, out = job
     run = subprocess.run(["node", MAIN, os.path.join(root, path), out], capture_output=True, text=True, timeout=120)
-    return path, out, json.loads(run.stdout)["compiled"] if run.returncode == 0 else run.stderr.strip()[-200:]
+    if run.returncode:
+        return path, out, run.stderr.strip()[-200:], ()
+    reply = json.loads(run.stdout)
+    return path, out, reply["compiled"], tuple(p["name"].lower() for p in reply["parts"] if p["guessed"])
 
 
 def grade(job):
-    root, path, out, flat = job
+    root, path, out, flat, guessed = job
     best = None
     for vbp in projects(root, path):
         rows = []
@@ -54,7 +57,8 @@ def grade(job):
             rows = [(vbp, "", "*", "unread", f"{type(e).__name__} {e}"[:120], {})]
         if best is None or sum(r[3] == "same" for r in rows) > sum(r[3] == "same" for r in best):
             best = rows
-    return path, best or []
+    # where routines were shared out by estimate, the nth one here need not be the nth one in the source
+    return path, [r if r[1] not in guessed or r[3] == "other source" else r[:3] + ("placed by estimate",) + r[4:] for r in best or []]
 
 
 def main():
@@ -66,22 +70,22 @@ def main():
     try:
         with ThreadPoolExecutor(6) as pool:
             done = list(pool.map(read, [(root, p, os.path.join(work, str(i))) for i, p in enumerate(programs + list(HELD_BACK))]))
-        for path, _, how in done:
+        for path, _, how, _ in done:
             if how not in ("p-code", "machine code"):
                 print("NOT READ", path, how)
         sets = [("p-code, every statement on every path", "p-code", False, False), ("p-code, by meaning", "p-code", True, False),
                 ("machine code, by meaning", "machine code", True, False), ("machine code of the programs held back, by meaning", "machine code", True, True)]
         with ProcessPoolExecutor(6) as pool:
             for title, how, flat, held_back in sets:
-                jobs = [(root, p, out, flat) for p, out, h in done if h == how and (p in HELD_BACK) == held_back]
+                jobs = [(root, p, out, flat, g) for p, out, h, g in done if h == how and (p in HELD_BACK) == held_back]
                 count, bad = collections.Counter(), []
                 for path, rows in pool.map(grade, jobs):
                     for r in rows:
                         count[r[3]] += 1
                         if r[3] in ("different", "unread", "too large"):
                             bad.append(f"    {os.path.basename(path)[:28]} {r[1]}.{r[2]}: {r[3]} {r[4]}"[:240])
-                other = count.pop("other source", 0)
-                print(f"{title}: {len(jobs)} programs, {sum(count.values())} routines: {dict(count)}" + (f"   ({other} program parts have no matching source)" if other else ""))
+                other, guess = count.pop("other source", 0), count.pop("placed by estimate", 0)
+                print(f"{title}: {len(jobs)} programs, {sum(count.values())} routines: {dict(count)}" + (f"   ({other} program parts have no matching source)" if other else "") + (f"   ({guess} more routines placed by estimate, not graded)" if guess else ""))
                 print("\n".join(bad[:show]), end="\n" if bad[:show] else "")
     finally:
         shutil.rmtree(work)

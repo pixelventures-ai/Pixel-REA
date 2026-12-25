@@ -63,6 +63,7 @@ export class Program {
     this.img = new Image(bytes);
     this.p = parseVBProject(this.img);
     for (const w of this.p.warnings) this.notes.push(w);
+    if (this.img.sections.some(s => s.rawSize && s.rawOffset + s.rawSize > bytes.length)) this.notes.unshift('The file is cut short: it ends before its own headers say it should. Get a whole copy.');
     // where the code is said to stand is a claim of the file: keep it inside what the file really holds
     const sec = this.img.sectionOf(this.p.codeStart), top = sec ? sec.va + Math.min(sec.rawSize, sec.vsize || sec.rawSize) : 0;
     if (!sec || this.p.codeStart >= top) this.p.codeEnd = this.p.codeStart; else this.p.codeEnd = Math.min(Math.max(this.p.codeEnd, this.p.codeStart), top);
