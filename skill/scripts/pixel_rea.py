@@ -3,12 +3,14 @@
 
 Windows, Linux and Mac programs: zword (Rust) answers first because it takes seconds. When its answer is incomplete,
 Ghidra answers instead, driven through REA. .NET programs go to ILSpy and Java programs to Vineflower, which recover
-readable source files. Every program gets a private case folder outside any repository.
+readable source files. PowerBuilder and FoxPro programs go to their own readers (pbread, in this repository, and FoxLift).
+Every program gets a private case folder outside any repository.
 
-    pixel-rea open FILE            identify it and read all of it into code/ (--again after adding missing libraries)
+    pixel-rea open FILE            identify it and read all of it into code/ (--again after adding missing libraries;
+                                   --codepage N for old PowerBuilder or FoxPro text that is not Western European)
     pixel-rea fill FILE            Windows, Linux, Mac: Ghidra completes what zword could not
     pixel-rea find FILE TEXT       the code that uses a message, a name or an 0xaddress
-    pixel-rea show FILE NAME       one function (name or 0xaddress), or one .NET or Java type or Type.member;
+    pixel-rea show FILE NAME       one function (name or 0xaddress), or one type, object or Type.member;
                                    --both adds the second engine, or the raw instructions for .NET and Java
     pixel-rea ask  FILE COMMAND .. Windows, Linux, Mac: any read-only zword question (callers, xrefs, pe-imports ...)
     pixel-rea status [FILE]        what is known about one case, or a list of all cases
@@ -44,7 +46,8 @@ NO_STORE = {"resources", "inspect"}
 ASK_BY_PATH = NO_STORE | {"decompile", "sweep-export"}  # the rest take zword's ID for a file it has read
 
 
-ENGINES = {"native": ("zword", "rea", "ghidra"), "dotnet": ("ilspy", "netfx"), "java": ("vineflower", "java")}
+ENGINES = {"native": ("zword", "rea", "ghidra"), "dotnet": ("ilspy", "netfx"), "java": ("vineflower", "java"),
+           "powerbuilder": ("pbread", "dotnet"), "foxpro": ("foxlift", "python")}
 
 
 class Stop(Exception):
@@ -96,7 +99,8 @@ PROTECTED = {".vmp0": "VMProtect", ".vmp1": "VMProtect", ".themida": "Themida", 
 
 
 def identify(path):
-    """Read headers only. Returns kind, label, reader (native, dotnet, java, or None when nothing here reads it), notes, elf_base."""
+    """Read headers only. Returns kind, label, reader (native, dotnet, java, powerbuilder, foxpro, or None when
+    nothing here reads it), notes, elf_base."""
     path = Path(path)
     if path.is_dir():
         raise Stop(f"{path} is a folder. Point at the program file inside it.")
@@ -118,6 +122,14 @@ def _identify(path, data):
     head = data[:4]
     if head[:2] == b"MZ":
         return _identify_pe(data)
+    if PB_LIBRARY.match(data):
+        return _info("powerbuilder", "PowerBuilder library", "powerbuilder")
+    if head[:3] == FOX_PLAIN:
+        return _info("foxpro", "FoxPro program", "foxpro")
+    if head[:3] == FOX_LOCKED:
+        return _info("foxpro-encrypted", "FoxPro program, encrypted by its maker", None, [FOX_LOCKED_NOTE])
+    if path.suffix.lower() in FOX_TABLES and head[0] in (0x03, 0x30, 0x31, 0xF5, 0x83, 0x8B):
+        return _info("foxpro-table", f"FoxPro {FOX_TABLES[path.suffix.lower()][1]}", "foxpro")
     if head == b"\x7fELF":
         wide, order = data[4] == 2, "<" if data[5] == 1 else ">"
         etype, machine = struct.unpack_from(order + "HH", data, 16)
@@ -155,6 +167,14 @@ def _elf_lowest_load(data, wide, order):
     return lowest
 
 
+PB_LIBRARY = re.compile(rb"HDR\*(?:PowerBuilder|P\0o\0w\0e\0r\0B\0u\0i\0l\0d\0e\0r\0)")
+FOX_PLAIN, FOX_LOCKED = b"\xfe\xf2\xff", b"\xfe\xf2\xee"
+FOX_LOCKED_NOTE = ("FoxPro's own encryption was switched on when this was built. That is a protection the maker chose, so nothing "
+                   "here tries to undo it. Ask whether anyone holds the source, or an unencrypted copy of the program.")
+FOX_TABLES = {".scx": (".sct", "form"), ".vcx": (".vct", "class library"), ".frx": (".frt", "report"),
+              ".lbx": (".lbt", "label"), ".mnx": (".mnt", "menu")}
+
+
 def _identify_pe(data):
     at = struct.unpack_from("<I", data, 0x3C)[0]
     if data[at:at + 2] == b"NE":
@@ -184,12 +204,18 @@ def _identify_pe(data):
     if has(rb"msvbvm[56]0\.dll"):
         return _info("vb6", f"{label}, Visual Basic 5 or 6", "native",
                      ["Visual Basic: much of the logic may be p-code or runtime calls, so expect gaps in both engines."])
+    if PB_LIBRARY.search(data):
+        return _info("powerbuilder", "PowerBuilder program", "powerbuilder")
+    ends = [sum(struct.unpack_from("<II", data, start + 16)) for start in starts]
+    after = data[max(ends):max(ends) + 3] if ends else b""
+    if after == FOX_PLAIN:
+        return _info("foxpro", "FoxPro program", "foxpro")
+    if after == FOX_LOCKED:
+        return _info("foxpro-encrypted", "FoxPro program, encrypted by its maker", None, [FOX_LOCKED_NOTE])
     if has(rb"pbvm\d{2,3}\.dll"):
-        return _info("powerbuilder", f"{label}, PowerBuilder", None,
-                     ["PowerBuilder logic is in its own bytecode (.pbd files). Needs a PowerBuilder decompiler."])
-    if has(rb"vfp\d{1,2}[rt]\w*\.dll"):
-        return _info("foxpro", f"{label}, Visual FoxPro", None,
-                     ["FoxPro logic is in its own bytecode. Needs a FoxPro decompiler."])
+        return _info("powerbuilder-native", f"{label}, PowerBuilder compiled to machine code", "native",
+                     ["PowerBuilder built this as machine code, so expect hard reading. If there are .pbd files beside it, open those "
+                      "first: they hold readable code."])
     notes = []
     if has(rb"software\\(borland\\delphi|codegear|embarcadero)"):
         label += ", Delphi"
@@ -287,6 +313,12 @@ class Case:
             command = [engine("dotnet")["path"], engine("ilspy")["path"], "--disable-updatecheck", *args]
             extra = {"DOTNET_ROLL_FORWARD": "LatestMajor", "DOTNET_EnableDiagnostics": "0", "DOTNET_gcServer": "0",
                      "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
+        elif tool == "pbread":
+            command = [engine("dotnet")["path"], engine("pbread")["path"], *args]
+            extra = {"DOTNET_ROLL_FORWARD": "LatestMajor", "DOTNET_EnableDiagnostics": "0"}
+        elif tool == "foxlift":
+            command = [engine("python")["path"], "-m", "foxlift", *args]
+            extra = {"PYTHONPATH": engine("foxlift")["path"], "PYTHONSAFEPATH": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
         else:
             java = Path(engine("java")["path"]) / "bin"
             command = [str(java / "javap"), *args] if tool == "javap" else [str(java / "java"), "-jar", engine("vineflower")["path"], *args]
@@ -373,6 +405,12 @@ def make_case(path, digest, info):
         shutil.copyfile(path, copy)
         if sha256(copy) != digest:
             raise Stop(f"{path.name} changed while it was being copied. Try again.")
+        if info["kind"] == "foxpro-table":  # its contents are in a second file
+            wanted = FOX_TABLES[path.suffix.lower()][0]
+            memo = next((f for f in path.parent.iterdir() if f.stem.lower() == path.stem.lower() and f.suffix.lower() == wanted), None)
+            if memo is None:
+                raise Stop(f"{path.name} keeps its contents in a {wanted} file of the same name. Put that beside it and open it again.")
+            shutil.copyfile(memo, copy.with_suffix(wanted))
     copy.chmod(0o400)
     meta = {"source": str(path.resolve()), "sha256": digest, "target": safe, "info": info, "zword_id": sha256(copy),
             "engines": {name: engine(name)["version"] for name in ENGINES[info["reader"]]}, "ghidra": "not run"}
@@ -435,10 +473,15 @@ def write_code(case):
     return tally
 
 
-# ---------------------------------------------------------------- .NET and Java: whole source files, not functions
+# ---------------------------------------------------------------- .NET, Java, PowerBuilder, FoxPro: whole source files
 
-READERS = {"dotnet": ("ilspy", ".cs"), "java": ("vineflower", ".java")}
+READERS = {"dotnet": ("ilspy", ".cs"), "java": ("vineflower", ".java"), "powerbuilder": ("pbread", ".txt"), "foxpro": ("foxlift", ".prg")}
+MANAGED = ("dotnet", "java")
 INNER_LIMIT = 4 << 30  # stop unpacking an archive that claims to hold more than this
+GAP_LINE = re.compile(r"^\s*(?:(?://|\*) INCOMPLETE: |\* \[compiled statement )", re.M)  # the second is FoxLift's own mark
+PB_RELEASES = {79: "5", 114: "6", 146: "7", 166: "8", 193: "9", 196: "9", 238: "10", 283: "10.5", 315: "11", 316: "11", 319: "11.2",
+               321: "11.5", 322: "11.5", 325: "12", 333: "12.5", 334: "12.5 or 12.6", 335: "2017", 336: "2018", 337: "2019",
+               338: "2021", 339: "2022"}
 
 
 def managed_gaps(reader, text):
@@ -446,8 +489,10 @@ def managed_gaps(reader, text):
     if reader == "dotnet":
         broken = len(re.findall(r"DecompilerException|Error decompiling|/\*Error", text))
         return broken, len(re.findall(r"Unknown result type|Expected \w+, but got Unknown", text))
-    broken = text.count("$VF: Couldn't be decompiled")
-    return broken, text.count("$VF: ") - broken
+    if reader == "java":
+        broken = text.count("$VF: Couldn't be decompiled")
+        return broken, text.count("$VF: ") - broken
+    return len(GAP_LINE.findall(text)), text.count(".UNNAMED_")
 
 
 def managed_state(broken, unsure):
@@ -482,49 +527,207 @@ def unpack_inner(case):
     return found
 
 
-def read_managed(case):
-    """ILSpy or Vineflower writes the whole program into code/ as source files."""
-    reader = case.meta["info"]["reader"]
-    name, suffix = READERS[reader]
-    fresh, beside = case.dir / "code.new", Path(case.meta["source"]).parent
-    shutil.rmtree(fresh, ignore_errors=True)
-    fresh.mkdir()
-    if reader == "dotnet":
-        near = ["-r", str(beside)] if beside.is_dir() else []
-        run = case.managed("ilspy", "-p", "--nested-directories", "--ignore-decompilation-errors", *near,
-                           "-r", engine("netfx")["path"], "-o", str(fresh.resolve()), str(case.target.resolve()))
-    else:
-        case.meta["inner"] = unpack_inner(case)
-        jars = [case.dir / "inside" / i["file"] for i in case.meta["inner"]] + (sorted(beside.glob("*.jar"))[:300] if beside.is_dir() else [])
-        near = [f"-e={jar}" for jar in jars if "," not in str(jar) and jar.name != Path(case.meta["source"]).name]
-        run = case.managed("vineflower", "--folder", "--error-message=This part could not be recovered.", *near, str(case.target.resolve()), str(fresh.resolve()))
-    (case.dir / "decompiler.log").write_text(run.stdout + run.stderr)
-    sources = sorted(fresh.rglob("*" + suffix))
-    if not sources and not case.meta.get("inner"):
-        raise Stop(f"{name} produced no source: {(run.stderr or run.stdout).strip()[-600:] or 'the program holds no code of its own'}", 3)
+def beside(case, *patterns):
+    """The program's neighbours in the folder it came from, without the program itself."""
+    source = Path(case.meta["source"])
+    if not source.parent.is_dir():
+        return []
+    return [f for f in sorted(source.parent.iterdir()) if f.name != source.name and f.suffix.lower() in patterns and f.is_file()][:400]
+
+
+def read_dotnet(case, fresh):
+    folder = Path(case.meta["source"]).parent
+    near = ["-r", str(folder)] if folder.is_dir() else []
+    run = case.managed("ilspy", "-p", "--nested-directories", "--ignore-decompilation-errors", *near,
+                       "-r", engine("netfx")["path"], "-o", str(fresh.resolve()), str(case.target.resolve()))
+    return run, judged(case, fresh, ".cs", "ilspy")
+
+
+def read_java(case, fresh):
+    case.meta["inner"] = unpack_inner(case)
+    jars = [case.dir / "inside" / i["file"] for i in case.meta["inner"]] + beside(case, ".jar")
+    near = [f"-e={jar}" for jar in jars if "," not in str(jar)]
+    run = case.managed("vineflower", "--folder", "--error-message=This part could not be recovered.", *near,
+                       str(case.target.resolve()), str(fresh.resolve()))
     shipped = set()  # some programs carry their own original source
-    if reader == "java" and zipfile.is_zipfile(case.target):
+    if zipfile.is_zipfile(case.target):
         with zipfile.ZipFile(case.target) as z:
-            shipped = {n for n in z.namelist() if n.endswith(suffix)}
-    tally = {"files": 0, "original": 0, "incomplete": 0, "unsure": 0, "other": sum(f.is_file() for f in fresh.rglob("*")) - len(sources)}
+            shipped = {n for n in z.namelist() if n.endswith(".java")}
+    return run, judged(case, fresh, ".java", "vineflower", shipped)
+
+
+def judged(case, fresh, suffix, name, shipped=()):
     rows = []
-    for file in sources:
+    for file in sorted(fresh.rglob("*" + suffix)):
         where = str(file.relative_to(fresh))
         if where in shipped:
-            tally["original"] += 1
-            rows.append(f"{where}\toriginal\tthe maker's own source, found inside the program\n")
+            rows.append((where, "original", "the maker's own source, found inside the program"))
+        else:
+            rows.append((where, name, managed_state(*managed_gaps(case.meta["info"]["reader"], file.read_text(errors="replace")))))
+    return rows
+
+
+def read_powerbuilder(case, fresh):
+    near = case.dir / "neighbours.txt"
+    near.write_text("\n".join(str(f) for f in beside(case, ".pbd")))
+    run = case.managed("pbread", str(case.target.resolve()), str(fresh.resolve()), str(Path(engine("pbread")["path"]).parent),
+                       str(case.meta.get("codepage") or 1252), f"@{near.resolve()}")
+    reply = json.loads(run.stdout)
+    version, rows = reply["version"], []
+    release = PB_RELEASES.get(version)
+    case.meta["release"] = f"PowerBuilder {release}" if release else f"PowerBuilder, internal version {version}" if version else ""
+    if version and not release:
+        case.meta["info"]["notes"] = [f"Internal version {version} has not been tested. Compare what you rely on with how the program behaves."]
+    elif version in range(335, 340):
+        case.meta["info"]["notes"] = ["This release uses the 12.5 tables. In tests that recovered 2019 code about as well as 12.5 code."]
+    for e in reply["entries"]:
+        rows.append((e["file"], e["made"], e["state"]))
+        if e["kind"] == "exe":
+            text = (fresh / e["file"]).read_text(errors="replace")
+            libraries = text.split("Entries ", 1)[0].splitlines()[1:]
+            case.meta["loads"] = [m.group(1) for m in (re.match(r"\s*[0-9A-F]{4}:\s*(\S.*)", line) for line in libraries) if m]
+    return run, rows
+
+
+def read_foxpro(case, fresh):
+    name = "foxlift"
+    if case.meta["info"]["kind"] == "foxpro-table":
+        run = case.managed("foxlift", "decompile", str(case.target.resolve()), "-o", str((case.dir / "foxlift").resolve()), "--json", check=False)
+        where = f"{case.target.name}.txt"
+        text = fox_table(case.target, case.dir / "foxlift", case.meta.get("codepage"))
+        (fresh / where).write_text(text)
+        return run, [(where, name, managed_state(*managed_gaps("foxpro", text)))]
+    parts = case.dir / "foxlift"
+    shutil.rmtree(parts, ignore_errors=True)
+    page = ["--code-page", str(case.meta["codepage"])] if case.meta.get("codepage") else []
+    whole = case.managed("foxlift", "decompile", str(case.target.resolve()), "-o", str(parts.resolve()), "--json", check=False)
+    run = case.managed("foxlift", "extract", str(case.target.resolve()), "-o", str((fresh / "x").resolve()), "--json", *page, check=False)
+    rows = []
+    if run.returncode == 1:  # a single compiled program, not an application holding several
+        text = fox_program(parts)
+        if text is None:
+            raise Stop(f"FoxLift found no program in it: {(whole.stderr or whole.stdout).strip()[-400:]}", 3)
+        where = case.target.stem + ".prg"
+        (fresh / where).write_text(text)
+        return whole, [(where, name, managed_state(*managed_gaps("foxpro", text)))]
+    reply = json.loads(run.stdout)
+    for file in list((fresh / "x").iterdir()):
+        file.rename(fresh / file.name)
+    (fresh / "x").rmdir()
+    folders = {int(f.name[:4]): f for f in parts.iterdir() if f.name[:4].isdigit()} if parts.is_dir() else {}
+    case.meta["starts"] = reply.get("startup_prg")
+    for e in reply["entries"]:
+        out = e.get("out_name") or ""
+        if e["kind"].startswith("compiled"):
+            file = fresh / out
+            if not e["landed"]:  # FoxLift writes only whole programs under their real name; take the readable part of the rest
+                text = fox_program(folders.get(e["order"])) if e["order"] in folders else None
+                file.write_text(text or f"* INCOMPLETE: this program could not be read ({e.get('miss')})\n")
+            rows.append((out, name, managed_state(*managed_gaps("foxpro", file.read_text(errors="replace")))))
+        elif Path(out).suffix.lower() in FOX_TABLES and (fresh / out).is_file():
+            text = fox_table(fresh / out, folders.get(e["order"]), case.meta.get("codepage"))
+            (fresh / (out + ".txt")).write_text(text)
+            rows.append((out + ".txt", name, managed_state(*managed_gaps("foxpro", text))))
+    return run, rows
+
+
+def fox_program(folder):
+    """One program's text from FoxLift's folder, with every section it could not read marked where it belongs."""
+    if folder is None or not folder.is_dir():
+        return None
+    texts = []
+    for part in sorted(folder.rglob("source.prg")):
+        text = part.read_text(errors="replace").rstrip() + "\n"
+        try:
+            sections = json.loads((part.parent / "meta.json").read_text()).get("sections", [])
+        except (OSError, ValueError):
+            sections = [{"lifted": False, "reason": "no report"}]
+        for section in sections:
+            if not section.get("lifted"):
+                text += f"* INCOMPLETE: section {section.get('index', '?')} of this program was not fully read ({section.get('reason', 'unknown')})\n"
+        texts.append(text)
+    return "\n".join(texts) if texts else None
+
+
+def fox_table(path, lifted, codepage):
+    """A form, class library, report or menu as text. FoxPro keeps these as tables, with the code in memo fields."""
+    data = path.read_bytes()
+    wanted = FOX_TABLES[path.suffix.lower()][0]
+    memo_file = next((f for f in path.parent.iterdir() if f.stem.lower() == path.stem.lower() and f.suffix.lower() == wanted), None)
+    if memo_file is None:
+        raise Stop(f"{path.name} keeps its contents in a {wanted} file of the same name. Put that beside it and open it again.")
+    memo = memo_file.read_bytes()
+    block = struct.unpack_from(">H", memo, 6)[0] or 512
+    count, start, size = struct.unpack_from("<IHH", data, 4)
+    fields, at, offset = [], 32, 1
+    while at < start and data[at] != 0x0D:
+        fields.append((data[at:at + 11].split(b"\0")[0].decode("latin1").lower(), chr(data[at + 11]), offset, data[at + 16]))
+        offset += data[at + 16]
+        at += 32
+    page = f"cp{codepage or {0x02: 850, 0x01: 437, 0xC8: 1250, 0xC9: 1251, 0x7B: 932, 0x7A: 936, 0x79: 949, 0x78: 950}.get(data[29], 1252)}"
+
+    def value(record, kind, where, length):
+        raw = record[where:where + length]
+        if kind != "M":
+            return raw.decode(page, "replace").strip()
+        number = struct.unpack("<I", raw)[0] if length == 4 else int(raw.strip() or b"0")
+        if not number or number * block + 8 > len(memo):
+            return ""
+        length = struct.unpack_from(">I", memo, number * block + 4)[0]
+        return memo[number * block + 8:number * block + 8 + length].decode(page, "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+    out = [f"* {path.name}: a FoxPro {FOX_TABLES[path.suffix.lower()][1]}, written out as text\n"]
+    kept = False
+    for row in range(count):
+        record = data[start + row * size:start + (row + 1) * size]
+        if len(record) < size or record[:1] == b"*":
             continue
-        tally["files"] += 1
-        broken, unsure = managed_gaps(reader, file.read_text(errors="replace"))
-        tally["incomplete"] += bool(broken)
-        tally["unsure"] += bool(unsure and not broken)
-        rows.append(f"{where}\t{name}\t{managed_state(broken, unsure)}\n")
-    short = sum(len(f.stem) <= 2 or not f.stem.isascii() for f in sources)
-    case.meta["scrambled"] = len(sources) >= 10 and short > 0.4 * len(sources)
-    (case.dir / "index.tsv").write_text("file\tengine\tstate\n" + "".join(rows))
+        got = {name: value(record, kind, where, length) for name, kind, where, length in fields if name not in ("objcode", "ole", "ole2", "user", "tag", "tag2")}
+        compiled = next((value(record, kind, where, length) for name, kind, where, length in fields if name == "objcode"), "")
+        if "methods" in got:
+            if not got.get("objname"):
+                continue
+            title = ".".join(filter(None, [got.get("parent"), got["objname"]]))
+            made_of = got.get("class") + (f" from {got['classloc']}" if got.get("classloc") else "")
+            out.append(f"*== {title}\n*   {got.get('baseclass')}, class {made_of}")
+            out += ["    " + line for line in got.get("properties", "").strip().split("\n") if line.strip()]
+            methods = got["methods"].strip()
+            kept = kept or bool(methods)
+            if not methods and compiled:
+                methods = "\n".join(filter(None, [fox_program(f) for f in sorted(lifted.glob(f"record_{row:04d}_*"))])) if lifted and lifted.is_dir() else ""
+                methods = methods or "* INCOMPLETE: this object has code, but only in compiled form that could not be read"
+            out += [methods, ""] if methods else [""]
+        else:
+            shown = {k: v for k, v in got.items() if v and k in ("expr", "name", "prompt", "command", "message", "procedure", "setup", "cleanup",
+                                                               "skipfor", "supexpr", "picture", "comment", "levelname", "keyname")}
+            if shown:
+                out.append(f"*== {got.get('objtype', '')}.{row}")
+                out += [f"    {k}: {v.strip()}" for k, v in shown.items()] + [""]
+    if kept and lifted is not None and not lifted.is_dir():
+        out.insert(1, "* The code below is the maker's own source, comments included: it was left inside the file.\n")
+    return "\n".join(out).rstrip() + "\n"
+
+
+def read_managed(case):
+    """The reader for this kind of program writes all of it into code/ as source files."""
+    reader = case.meta["info"]["reader"]
+    fresh = case.dir / "code.new"
+    shutil.rmtree(fresh, ignore_errors=True)
+    fresh.mkdir()
+    run, rows = {"dotnet": read_dotnet, "java": read_java, "powerbuilder": read_powerbuilder, "foxpro": read_foxpro}[reader](case, fresh)
+    (case.dir / "decompiler.log").write_text(run.stdout[-200_000:] + run.stderr[-200_000:])
+    if not rows and not case.meta.get("inner"):
+        raise Stop(f"{READERS[reader][0]} produced no source: {(run.stderr or run.stdout).strip()[-600:] or 'the program holds no code of its own'}", 3)
+    code = [r for r in rows if r[1] == READERS[reader][0] and not r[2].startswith("DataWindow")]
+    case.meta["tally"] = {"files": len(code), "original": sum(r[1] == "original" for r in rows),
+                          "incomplete": sum(r[2].startswith("INCOMPLETE") for r in code), "unsure": sum("as a guess" in r[2] for r in code),
+                          "datawindows": sum(r[2].startswith("DataWindow") for r in rows),
+                          "other": sum(f.is_file() for f in fresh.rglob("*")) - len(rows) + sum(r[1] in ("embedded", "listing") for r in rows)}
+    stems = [Path(r[0]).stem for r in code]
+    case.meta["scrambled"] = reader in MANAGED and len(stems) >= 10 and sum(len(x) <= 2 or not x.isascii() for x in stems) > 0.4 * len(stems)
+    (case.dir / "index.tsv").write_text("file\tengine\tstate\n" + "".join("\t".join(r) + "\n" for r in rows))
     shutil.rmtree(case.code, ignore_errors=True)
     fresh.rename(case.code)
-    case.meta["tally"] = tally
     case.save()
 
 
@@ -583,11 +786,77 @@ def _member_end(lines, start, indent, depth):
     return len(lines) - 1
 
 
+def marked_outline(lines):
+    """PowerBuilder files: pbread puts a //# line with the name above every function, event, structure and SQL text."""
+    starts = [i for i, line in enumerate(lines) if line.startswith("//# ")]
+    for i, start in enumerate(starts):
+        last = starts[i + 1] - 1 if i + 1 < len(starts) else len(lines) - 1
+        end = next((k for k in range(start + 1, last + 1) if re.match(r"end (?:event|function|subroutine|structure)$", lines[k])), last)
+        while end > start and not lines[end].strip():
+            end -= 1
+        yield lines[start][4:].strip(), start, end
+
+
+FOX_START = re.compile(r"\s*(?:(?:protected|hidden)\s+)?(?:proc(?:e(?:d(?:u(?:re?)?)?)?)?|func(?:t(?:i(?:on?)?)?)?)\s+([\w.]+)", re.I)
+
+
+def fox_outline(lines):
+    """FoxPro files: programs, DEFINE CLASS blocks, and the objects of a form (which fox_table heads with *== name)."""
+    owner, name, first, inside, found = "", "main", 0, False, []
+
+    def close(last):
+        if name and last >= first and any(line.strip() for line in lines[first:last + 1]):
+            found.append((".".join(filter(None, [owner, name])), first, last))
+
+    for i, line in enumerate(lines):
+        bare = line.strip().lower()
+        if line.startswith("*== "):
+            close(i - 1)
+            owner, name, first = line[4:].strip(), "properties", i
+        elif re.match(r"define\s+class\s+[\w.]+", bare):
+            close(i - 1)
+            owner, name, first = line.split()[2], "properties", i
+        elif re.match(r"endd(?:e(?:f(?:i(?:ne?)?)?)?)?\b", bare):
+            close(i - 1)
+            owner, name, first = "", "main", i + 1
+        elif FOX_START.match(line):
+            close(i - 1)
+            name, first = FOX_START.match(line).group(1), i
+        elif re.match(r"end(?:proc|func)\b", bare):
+            close(i)
+            name, first = "", i + 1
+    close(len(lines) - 1)
+    return found
+
+
+def units(case):
+    """Everything with a name, as (kind, file, full name, first line, last line, engine)."""
+    reader = case.meta["info"]["reader"]
+    for where, lines, made_by in source_files(case):
+        if reader in MANAGED:
+            space, stack = space_of(lines), []
+            for i, line in enumerate(lines):
+                kind = TYPE_LINE.match(line)
+                if kind:
+                    indent = len(line) - len(line.lstrip())
+                    stack = [s for s in stack if s[0] < indent] + [(indent, kind.group(1))]
+                    last = i if line.rstrip().endswith(";") else next(
+                        (k for k in range(i + 1, len(lines)) if lines[k].startswith(line[:indent] + "}")), len(lines) - 1)
+                    yield "type", where, ".".join(filter(None, [space, *(name for _, name in stack)])), i, last, made_by
+            for owner, name, first, last in outline(lines):
+                yield "member", where, ".".join(filter(None, [space, owner, name])), first, last, made_by
+        else:
+            thing = Path(where).name.split(".")[0]
+            yield "type", where, thing, 0, len(lines) - 1, made_by
+            if made_by != "original":
+                for name, first, last in marked_outline(lines) if reader == "powerbuilder" else fox_outline(lines):
+                    yield "member", where, f"{thing}.{name}", first, last, made_by
+
+
 def source_files(case):
-    suffix = READERS[case.meta["info"]["reader"]][1]
     for row in (case.dir / "index.tsv").read_text().splitlines()[1:]:
         where, made_by, _ = row.split("\t")
-        if where.endswith(suffix):
+        if made_by != "embedded":
             yield where, (case.code / where).read_text(errors="replace").splitlines(), made_by
 
 
@@ -601,27 +870,11 @@ def space_of(lines):
 
 
 def managed_matches(case, wanted):
-    """Where a name lives: ("type", file, full type name, first line, last line, engine) or the same for "member"."""
-    wanted = re.sub(r"[$+/]", ".", wanted).strip(".")
-    ends = lambda full: full == wanted or full.endswith("." + wanted)
-    types, members = [], []
-    for where, lines, made_by in source_files(case):
-        space, stack = space_of(lines), []
-        for i, line in enumerate(lines):
-            kind = TYPE_LINE.match(line)
-            if kind:
-                indent = len(line) - len(line.lstrip())
-                stack = [s for s in stack if s[0] < indent] + [(indent, kind.group(1))]
-                full = ".".join(filter(None, [space, *(name for _, name in stack)]))
-                if ends(full):
-                    last = i if line.rstrip().endswith(";") else next(
-                        (k for k in range(i + 1, len(lines)) if lines[k].startswith(line[:indent] + "}")), len(lines) - 1)
-                    types.append(("type", where, full, i, last, made_by))
-        for owner, name, first, last in outline(lines):
-            full = ".".join(filter(None, [space, owner]))
-            if ends(f"{full}.{name}"):
-                members.append(("member", where, full, first, last, made_by))
-    return types or members
+    """The units a name refers to. PowerBuilder and FoxPro names ignore capitals; types win over members."""
+    fold = (lambda x: x) if case.meta["info"]["reader"] in MANAGED else str.lower
+    wanted = fold(re.sub(r"[+/]|\$(?=\w)", ".", wanted).strip(".") if case.meta["info"]["reader"] in MANAGED else wanted.strip("."))
+    hits = [u for u in units(case) if fold(u[2]) == wanted or fold(u[2]).endswith("." + wanted)]
+    return [u for u in hits if u[0] == "type"] or hits
 
 
 def raw_instructions(case, full, member):
@@ -657,28 +910,32 @@ def raw_instructions(case, full, member):
 
 
 def show_managed(case, a):
-    name, suffix = READERS[case.meta["info"]["reader"]]
+    reader = case.meta["info"]["reader"]
+    name, suffix = READERS[reader]
     found = managed_matches(case, a.function)
     if not found:
-        raise Stop(f"Nothing is called {a.function}. Use Type, Type.member or a longer dotted name; find searches the text.")
+        raise Stop(f"Nothing is called {a.function}. Use a type or object, Type.member, or a longer dotted name; find searches the text.")
     owners = sorted({f[2] for f in found})
     if len(owners) > 1:
-        kind = "" if found[0][0] == "type" else "." + a.function.rsplit(".", 1)[-1]
-        raise Stop(f"{len(owners)} places match. Pick one:\n" + "\n".join(f"  {o}{kind}" for o in owners[:40]))
-    member = a.function.replace("$", ".").rsplit(".", 1)[-1] if found[0][0] == "member" else None
-    label, parts, broken = owners[0] + (f".{member}" if member else ""), {}, 0
-    for _, where, full, first, last, made_by in found:
+        raise Stop(f"{len(owners)} places match. Pick one:\n" + "\n".join(f"  {o}" for o in owners[:40]))
+    label, parts, broken = owners[0], {}, 0
+    for _, where, _, first, last, made_by in found:
         lines = (case.code / where).read_text(errors="replace").splitlines()
-        parts.setdefault(made_by, []).append(f"// {where}:{first + 1}\n" + "\n".join(lines[first:last + 1]))
+        mark = "*" if reader == "foxpro" else "//"
+        parts.setdefault(made_by, []).append(f"{mark} {where}:{first + 1}\n" + "\n".join(lines[first:last + 1]))
     if "original" in parts:
         emit(case, label, "original", "the maker's own source, found inside the program; check it is the same version",
              "\n\n".join(parts["original"]) + "\n", None, a.all, suffix)
     if name in parts:
         text = "\n\n".join(parts[name]) + "\n"
-        broken, unsure = managed_gaps(case.meta["info"]["reader"], text)
+        broken, unsure = managed_gaps(reader, text)
         emit(case, label, name, managed_state(broken, unsure), text, None, a.all, suffix)
-    if a.both or broken:
-        raw = raw_instructions(case, owners[0], member)
+    if reader not in MANAGED:
+        if a.both:
+            print("// There is no second engine for this kind of program. Check it against how the program behaves.")
+    elif a.both or broken:
+        full, member = (owners[0], None) if found[0][0] == "type" else owners[0].rsplit(".", 1)
+        raw = raw_instructions(case, full, member)
         if not raw.strip():
             raise Stop("The raw instructions for this could not be listed.", 3)
         emit(case, label, "raw", "the program's own instructions, not a guess", raw, None, a.all, ".txt")
@@ -687,28 +944,29 @@ def show_managed(case, a):
 def find_managed(case, text):
     """Every line of recovered source, settings and resources that holds a text, with the member it sits in."""
     escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-    hits = keys = 0
+    fold = (lambda x: x) if case.meta["info"]["reader"] in MANAGED else str.lower
+    text, escaped, hits = fold(text), fold(escaped), 0
+    named = {}
+    for _, where, full, first, last, _ in sorted(units(case), key=lambda u: u[0]):  # members first, then the types around them
+        named.setdefault(where, []).append((full, first, last))
     for file in sorted(case.code.rglob("*")):
         if not file.is_file() or file.stat().st_size > 50_000_000 or b"\0" in (raw := file.read_bytes())[:4096]:
             continue
         lines = raw.decode("utf-8", "replace").splitlines()
-        rows = [i for i, line in enumerate(lines) if text in line or escaped in line]
-        if not rows:
-            continue
-        members = outline(lines) if file.suffix in (".cs", ".java") else []
+        rows = [i for i, line in enumerate(lines) if text in fold(line) or escaped in fold(line)]
+        members = named.get(str(file.relative_to(case.code)), [])
         for i in rows:
             hits += 1
             if hits > 60:
                 continue
-            owner = next((f"{o}.{n}" for o, n, first, last in members if first <= i <= last), "")
+            owner = next((full for full, first, last in members if first <= i <= last), "")
             print(f"{file.relative_to(case.code)}:{i + 1}  {owner}\n    {lines[i].strip()[:200]}")
             key = None
             if file.suffix == ".resx":
                 key = next((m.group(1) for k in range(i, max(i - 4, -1), -1) if (m := re.search(r'<data name="([^"]+)"', lines[k]))), None)
             elif file.suffix == ".properties" and "META-INF" not in file.parts:
                 key = re.split(r"\s*[=:]", lines[i].strip(), maxsplit=1)[0]
-            if key and key != text:
-                keys += 1
+            if key and fold(key) != text:
                 print(f"    the code asks for this text by the name {key}: find that next")
     if not hits:
         print("That text is not in the recovered source, settings or resources. Try part of it, or upper and lower case.")
@@ -738,6 +996,9 @@ def report(case):
 
 
 def report_managed(case, t):
+    reader = case.meta["info"]["reader"]
+    if case.meta.get("release"):
+        print(f"  made with:                        {case.meta['release']}")
     if case.meta.get("scrambled"):
         print("  note: Most names are one or two letters: they were scrambled on purpose. Go by texts and what is called.")
     if t.get("original"):
@@ -745,15 +1006,23 @@ def report_managed(case, t):
     print(f"  source files recovered:           {t.get('files', 0)}")
     print(f"    with parts not recovered:       {t.get('incomplete', 0)}")
     print(f"    with places marked as a guess:  {t.get('unsure', 0)}")
+    if t.get("datawindows"):
+        print(f"  DataWindows (SQL and texts only): {t['datawindows']}")
     print(f"  settings, pages and resources:    {t.get('other', 0)}")
+    if case.meta.get("starts"):
+        print(f"  the program starts in:            {case.meta['starts']}")
+    if case.meta.get("loads"):
+        print("  this program loads its code from: " + ", ".join(case.meta["loads"][:40]) + ". Open those too.")
     inner = case.meta.get("inner") or []
     if inner:
         print(f"  archives inside it: {len(inner)}. Open the ones the vendor wrote; the rest are other people's libraries, and "
               "their versions are worth checking for known weaknesses.")
         for item in inner[:60]:
             print(f"    {item['bytes']:>11,}  {case.dir / 'inside' / item['file']}")
-    if t.get("unsure") and case.meta["info"]["reader"] == "dotnet":
+    if t.get("unsure") and reader == "dotnet":
         print("  Guesses usually mean a missing library. Put the program's other DLLs beside it, then: open --again")
+    if t.get("unsure") and reader == "powerbuilder":
+        print("  Guesses usually mean a missing library. Put the program's other .pbd files beside it, then: open --again")
     print(f"  code: {case.code}")
 
 
@@ -768,7 +1037,8 @@ def cmd_open(a):
         case = make_case(a.file, digest, info)
     if case.meta["info"]["reader"] in READERS:
         case.meta["source"] = str(Path(a.file).resolve())  # its neighbours may only be there now
-        if a.again or not (case.dir / "index.tsv").is_file():
+        if a.again or a.codepage or not (case.dir / "index.tsv").is_file():
+            case.meta["codepage"] = a.codepage or case.meta.get("codepage")
             read_managed(case)
         return report(case)
     twin = Path(a.file).with_suffix(".dll")
@@ -788,7 +1058,7 @@ def cmd_open(a):
 def cmd_fill(a):
     case = need_case(a.file)
     if case.meta["info"]["reader"] in READERS:
-        raise Stop("Nothing to fill: .NET and Java programs are read whole by open.")
+        raise Stop("Nothing to fill: this kind of program is read whole by open.")
     if case.meta["ghidra"] != "done":
         resume = ["--resume"] if (case.ghidra / "decompile-journal.jsonl").is_file() else []
         case.meta["ghidra"] = "started, not finished"
@@ -921,7 +1191,7 @@ def cmd_status(a):
 def main(argv=None):
     p = argparse.ArgumentParser(prog="pixel-rea", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("open"); s.add_argument("file"); s.add_argument("--again", action="store_true"); s.set_defaults(run=cmd_open)
+    s = sub.add_parser("open"); s.add_argument("file"); s.add_argument("--again", action="store_true"); s.add_argument("--codepage", type=int); s.set_defaults(run=cmd_open)
     s = sub.add_parser("fill"); s.add_argument("file"); s.add_argument("--minutes", type=int, default=240); s.set_defaults(run=cmd_fill)
     s = sub.add_parser("show"); s.add_argument("file"); s.add_argument("function")
     s.add_argument("--both", action="store_true"); s.add_argument("--all", action="store_true")

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Proves Pixel-REA works on this Mac, in about a minute: the rules, every engine on a small program with known
-# answers (ordinary code, .NET and Java), and the lock that keeps client files off the internet.
+# answers (ordinary code, .NET, Java, PowerBuilder and FoxPro), and the lock that keeps client files off the internet.
 set -uo pipefail
 cd "$(dirname "$0")"
 TOOL="$PWD/skill/scripts/pixel_rea.py"
@@ -60,6 +60,20 @@ managed Java "$WORK/java/billing.jar" Orders.feeCents "Orders.refuse" "sipush"
 { csc -out:"$WORK/net/Again.dll" "$PIXEL_REA_CASES"/Billing.dll-*/code/Shop/Billing/LateFees.cs &&
   "$JAVA_BIN/javac" --release 8 -nowarn -d "$WORK/java/again" "$PIXEL_REA_CASES"/billing.jar-*/code/shop/billing/Orders.java; } >"$WORK/again.txt" 2>&1
 result $? "the recovered .NET and Java source compiles again"
+
+PB7=tests/samples/powerbuilder-7.sample; PB2019=tests/samples/powerbuilder-2019.sample; FOX=tests/samples/foxpro-9.sample
+"$TOOL" open "$PB7" >"$WORK/pb7.txt" 2>&1 && has "PowerBuilder 7$" "$WORK/pb7.txt" && has "not recovered: +0$" "$WORK/pb7.txt" &&
+  "$TOOL" show "$PB7" f_replace >"$WORK/pb7-show.txt" 2>&1 && has "global function|public function string +f_replace" "$WORK/pb7-show.txt"
+result $? "PowerBuilder 7: whole program recovered"
+"$TOOL" open "$PB2019" >"$WORK/pb19.txt" 2>&1 && has "PowerBuilder 2019$" "$WORK/pb19.txt" && has "not recovered: +0$" "$WORK/pb19.txt" &&
+  "$TOOL" find "$PB2019" "Error Number: " >"$WORK/pb19-find.txt" 2>&1 && has "nvo_pdfconverter.of_setassemblyerror" "$WORK/pb19-find.txt"
+result $? "PowerBuilder 2019: a text on screen leads to the function that uses it"
+"$TOOL" show "$PB2019" of_signalerror >"$WORK/pb19-show.txt" 2>&1 && has "^    this\.event ue_error\(\)$" "$WORK/pb19-show.txt" && ! has "^    +else$" "$WORK/pb19-show.txt"
+result $? "PowerBuilder 2019: a step that always runs is not shown inside an if"
+"$TOOL" open "$FOX" >"$WORK/fox.txt" 2>&1 && has "not recovered: +0$" "$WORK/fox.txt" &&
+  "$TOOL" find "$FOX" "un gusto saludarte" >"$WORK/fox-find.txt" 2>&1 && has "\.Saludar$" "$WORK/fox-find.txt" &&
+  "$TOOL" show "$FOX" saludar >"$WORK/fox-show.txt" 2>&1 && has "IF NOT EMPTY\(LCNOMBRE\)" "$WORK/fox-show.txt"
+result $? "FoxPro: whole program recovered, and a text leads to the procedure that uses it"
 
 python3 -I - "$TOOL" "$WORK" >"$WORK/lock.txt" 2>&1 <<'PY'
 import importlib.util, os, pathlib, subprocess, sys

@@ -1,6 +1,6 @@
 ---
 name: pixel-rea
-description: Reads compiled programs that have no source code (Windows .exe and .dll, .NET, Java JAR and WAR, Linux, Mac) and explains how they work. Use for "decompile this", "what does this exe or dll do", old software whose vendor is gone, finding where a program calculates something, or checking an old program for weaknesses. Not for websites, Electron or Android apps, or code whose source is at hand.
+description: Reads compiled programs that have no source code (Windows .exe and .dll, .NET, Java, PowerBuilder, FoxPro, Linux, Mac) and explains how they work. Use for "decompile this", "what does this exe or dll do", old software whose vendor is gone, finding where a program calculates something, or checking an old program for weaknesses. Not for websites, Electron or Android apps, or code whose source is at hand.
 ---
 
 # Pixel-REA
@@ -11,6 +11,8 @@ One command, `pixel-rea`, picks the right engine for the file and always prints 
 |---|---|---|
 | .NET | ILSpy | C# source files, close to the original |
 | Java (JAR, WAR, EAR, class) | Vineflower | Java source files, close to the original |
+| PowerBuilder (.pbd, .exe, .pbl) | pbread, in the Pixel-REA repo | PowerScript for each window, menu and object, with its controls, and the SQL inside DataWindows |
+| FoxPro (.app, .exe, .fxp, .scx, .vcx, .frx, .mnx) | FoxLift | FoxPro source for each program, and forms, classes, reports and menus as text |
 | Windows, Linux, Mac | zword in seconds, then Ghidra for what zword could not finish | C-like text, one file per function |
 
 If `pixel-rea` is missing, use `~/.local/bin/pixel-rea`. If that is missing too, run `install.sh` in the Pixel-REA repo
@@ -42,6 +44,25 @@ entry with its engine and state. Use grep there rather than reading pieces one b
 - **"THE MAKER'S OWN SOURCE is inside"** means real source was left in the file. Read that first, and check it matches.
 - Comments, and in Java most names of local variables, are gone for good. The logic is not.
 - `fill` and `ask` do not apply.
+
+## PowerBuilder and FoxPro
+
+- `show` takes an object, `object.function`, or for controls `window.control.event` (`w_order.cb_save.clicked`). `find` and
+  `show` ignore capitals. There is no second engine, so `--both` adds nothing: check what matters against how the program
+  behaves. `fill` and `ask` do not apply.
+- **`INCOMPLETE` lines inside the text say what is wrong.** "The order of steps could not be fully rebuilt" means the
+  statements are right but which branch they belong to may not be. `.UNNAMED_0002` is a property whose name was not found.
+- Named constants appear as their values, and comments are gone. PowerBuilder variable names survive; FoxPro names survive
+  in capitals.
+- **PowerBuilder:** open the `.exe` first. It names the `.pbd` files it loads its code from: open those too, from the
+  install folder so they can find each other. A `.pbl` is a source library: `open` hands back the maker's own source.
+  DataWindows (`*.dwo.txt`) give their SQL and texts, not their layout. An object "in a native extension" has its code in
+  a `.pbx` or `.dll`: open that file.
+- **FoxPro:** forms need their second file beside them (`.sct` for `.scx`, `.vct` for `.vcx`). Forms and classes often still
+  hold the maker's own source with comments; the text says so. If FoxPro's own encryption was switched on, `open` says so
+  and stops. Do not look for a way around it.
+- **Garbled accents or non-Latin text:** `open --codepage N` (1250 Central Europe, 1251 Cyrillic, 1253 Greek, 1254 Turkish,
+  932 Japanese, 936 Chinese, 949 Korean). It matters for PowerBuilder 9 and older, and for FoxPro.
 
 ## Windows, Linux and Mac programs
 
@@ -79,4 +100,3 @@ entry with its engine and state. Use grep there rather than reading pieces one b
 - Recovered source still belongs to its maker. It is for understanding; new code is written from a specification.
 
 Websites, JavaScript, Electron, Android and firmware: use REA itself (the `reverse-engineer-anything` skill).
-PowerBuilder and FoxPro need a decompiler made for that product.

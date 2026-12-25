@@ -7,9 +7,11 @@
 - `install.sh` sets up an Apple silicon Mac from nothing. Rehearsed in an empty home folder in 50 seconds, including the
   Ghidra download and building its Mac decompiler. Java, Node, .NET, Homebrew and Apple's tools were already there, so
   installing those was **not** rehearsed.
-- `check.sh` passes all 18 checks on the MacBook. It has not run on the Mac Studio yet.
+- `check.sh` passes all 22 checks on the MacBook. It has not run on the Mac Studio yet.
 - **.NET (ILSpy) and Java (Vineflower)**, added the same day: `open`, `find`, `show`, `status`. Tested on NUnit and log4net
   (2006 to 2010), log4j, commons-codec, a Struts 2 web application, an EAR and a single class.
+- **PowerBuilder 5 to 2022 (own reader) and FoxPro (FoxLift)**, added the same day. Proved against public programs with their
+  source: [docs/engine-tests-powerbuilder-foxpro-2026-12-24.md](docs/engine-tests-powerbuilder-foxpro-2026-12-24.md).
 - **Antigravity** uses the same skill through `~/.gemini/config/skills/pixel-rea`. Tested with `agy` 1.6.3: from a plain
   question it found the skill by itself, followed the call into a second DLL and answered correctly. Not tried in the app
   window, which reads the same folder.
@@ -27,7 +29,10 @@
 | Scrambled .NET or Java is noticed, not unscrambled | Go by texts and calls. Purpose-made cleaners exist; research one for that scrambler |
 | C++/CLI files: only the .NET part is read | REA with Ghidra reads the rest, without the lock |
 | .NET 5 and later in one single file | ILSpy can unpack it (`--dump-package`); add it when a client has one |
-| Visual Basic, PowerBuilder, FoxPro | No good route yet. Research it for the client's exact version |
+| Visual Basic 5 and 6 | No good route yet. Research it for the client's exact version |
+| PowerBuilder DataWindow layout, and PowerBuilder compiled to machine code | SQL and texts are recovered, layout is not. Machine code goes to zword and Ghidra |
+| PowerBuilder 5, 2025 and unknown versions | No sample was found to test. `open` says so for a version it does not know |
+| FoxPro older than Visual FoxPro 8 | Not tested. FoxLift is made for version 9 |
 | No Delphi program tested | Compare both engines on the first one |
 | `ask callers`, `xrefs` and `find-string` are zword alone, and can name the wrong function on 32-bit Windows | Use `find`, which reads the merged code |
 | Program versions are not compared with each other | zword has a `diff` command that could be added |

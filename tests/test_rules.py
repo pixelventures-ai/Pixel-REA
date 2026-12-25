@@ -44,11 +44,19 @@ class Identify(unittest.TestCase):
     def test_windows_families(self):
         for data, kind, native in (
             (pe(), "pe", "native"), (pe(0x8664), "pe", "native"), (pe(clr=0x2000), "dotnet", "dotnet"),
-            (pe(tail=b"MSVBVM60.DLL"), "vb6", "native"), (pe(tail=b"pbvm90.dll"), "powerbuilder", None),
-            (pe(tail=b"VFP9R.DLL"), "foxpro", None), (pe(sections=("UPX0", "UPX1")), "pe-packed", None),
+            (pe(tail=b"MSVBVM60.DLL"), "vb6", "native"), (pe(tail=b"pbvm90.dll"), "powerbuilder-native", "native"),
+            (pe(tail=b"pbvm90.dll HDR*PowerBuilder 0600"), "powerbuilder", "powerbuilder"),
+            (pe(tail="HDR*".encode() + "PowerBuilder".encode("utf-16le")), "powerbuilder", "powerbuilder"), (pe(sections=("UPX0", "UPX1")), "pe-packed", None),
             (pe(sections=(".text", ".vmp0")), "pe-protected", None)):
             got = self.kind(data)
             self.assertEqual((got["kind"], got["reader"]), (kind, native))
+
+    def test_foxpro_and_its_encryption(self):
+        self.assertEqual(self.kind(b"\xfe\xf2\xff\x20" + b"\0" * 20)["reader"], "foxpro")
+        locked = self.kind(b"\xfe\xf2\xee\x92" + b"\0" * 20)
+        self.assertIsNone(locked["reader"])
+        self.assertIn("protection the maker chose", locked["notes"][0])
+        self.assertEqual(self.kind(b"HDR*PowerBuilder" + b"\0" * 20)["reader"], "powerbuilder")
 
     def test_delphi_is_named_with_a_warning(self):
         got = self.kind(pe(tail=b"SOFTWARE\\Borland\\Delphi\\RTL"))
@@ -173,11 +181,89 @@ class Outline(unittest.TestCase):
         self.assertEqual(got["Desk.wide"], ("private static int wide(", "}"))
 
 
+PB = """// w_main.win, built on window
+
+// properties
+    string title = "Orders"
+
+//# open
+event long open()
+    if x then
+        return
+    end if
+end event
+
+// ======== control cb_ok
+//# cb_ok.clicked
+event long clicked()
+    close(parent)
+end event
+"""
+FOX = """DO start
+PROCEDURE start
+? "hi"
+ENDPROC
+DEFINE CLASS desk AS form
+  Caption = "Desk"
+  PROCEDURE Init
+    ? 1
+  FUNCTION Total(a)
+    RETURN a
+ENDDEFINE
+"""
+
+
+class OtherOutlines(unittest.TestCase):
+    def test_powerbuilder(self):
+        lines = PB.splitlines()
+        got = {name: (lines[a], lines[b]) for name, a, b in rea.marked_outline(lines)}
+        self.assertEqual(got, {"open": ("//# open", "end event"), "cb_ok.clicked": ("//# cb_ok.clicked", "end event")})
+
+    def test_foxpro(self):
+        lines = FOX.splitlines()
+        got = {name: (lines[a].strip(), lines[b].strip()) for name, a, b in rea.fox_outline(lines)}
+        self.assertEqual(got, {"main": ("DO start", "DO start"), "start": ("PROCEDURE start", "ENDPROC"),
+                               "desk.properties": ("DEFINE CLASS desk AS form", 'Caption = "Desk"'),
+                               "desk.Init": ("PROCEDURE Init", "? 1"), "desk.Total": ("FUNCTION Total(a)", "RETURN a")})
+
+    def test_a_form_is_written_out_with_its_code(self):
+        fields = [("PLATFORM", "C", 8), ("CLASS", "M", 4), ("BASECLASS", "M", 4), ("OBJNAME", "M", 4), ("PARENT", "M", 4),
+                  ("PROPERTIES", "M", 4), ("METHODS", "M", 4), ("OBJCODE", "M", 4)]
+        texts = ["commandbutton", "commandbutton", "cmdSave", "frmMain", 'Caption = "Save"', "PROCEDURE Click\r\n* keep\r\nENDPROC", ""]
+        memo, blocks = bytearray(512), []
+        struct.pack_into(">H", memo, 6, 64)
+        for text in texts:
+            blocks.append(len(memo) // 64 if text else 0)
+            if text:
+                part = struct.pack(">II", 1, len(text)) + text.encode()
+                memo += part + b"\0" * (-len(part) % 64)
+        record = b" " + b"WINDOWS " + b"".join(struct.pack("<I", b) for b in blocks)
+        head = bytearray(32 + 32 * len(fields) + 1)
+        struct.pack_into("<BBBBIHH", head, 0, 0x30, 0, 0, 0, 1, len(head), len(record))
+        for i, (name, kind, size) in enumerate(fields):
+            head[32 + i * 32:32 + i * 32 + len(name)] = name.encode()
+            head[32 + i * 32 + 11], head[32 + i * 32 + 16] = ord(kind), size
+        head[-1] = 0x0D
+        with tempfile.TemporaryDirectory() as folder:
+            form = Path(folder) / "main.scx"
+            form.write_bytes(bytes(head) + record)
+            with self.assertRaises(rea.Stop):
+                rea.fox_table(form, None, None)
+            (Path(folder) / "MAIN.SCT").write_bytes(bytes(memo))
+            text = rea.fox_table(form, Path(folder) / "none", None)
+            self.assertIn("the maker's own source", text)
+            names = [name for name, *_ in rea.fox_outline(text.splitlines())]
+            self.assertIn("frmMain.cmdSave.Click", names)
+            self.assertIn('Caption = "Save"', text)
+
+
 class Managed(unittest.TestCase):
     def test_missing_code_is_not_called_complete(self):
         self.assertEqual(rea.managed_gaps("dotnet", "/*Error near IL_0001: Unknown opcode: 0x24*/;"), (1, 0))
         self.assertEqual(rea.managed_gaps("dotnet", "//IL_0001: Unknown result type (might be due to invalid IL)"), (0, 1))
         self.assertEqual(rea.managed_gaps("java", "// $VF: Couldn't be decompiled\n// $VF: Unable to simplify"), (1, 1))
+        self.assertEqual(rea.managed_gaps("powerbuilder", "    // INCOMPLETE: x\n    a.UNNAMED_0002 = 1"), (1, 1))
+        self.assertEqual(rea.managed_gaps("foxpro", "* [compiled statement 174, 63 bytes]\n* INCOMPLETE: x\n* fine"), (2, 0))
         self.assertIn("INCOMPLETE", rea.managed_state(1, 0))
         self.assertEqual(rea.managed_state(0, 0), "complete")
 
@@ -188,6 +274,7 @@ class Managed(unittest.TestCase):
             (Path(folder) / "case.json").write_text(json.dumps({"target": "x", "info": {"elf_base": 0, "reader": "dotnet"}}))
             (code / "Shop.resx").write_text('<data name="LateMsg">\n  <value>Payment is late</value>\n</data>\n')
             (code / "Desk.cs").write_text(CS.replace('"x"', '"Payment is late"'))
+            (Path(folder) / "index.tsv").write_text("file\tengine\tstate\nDesk.cs\tilspy\tcomplete\n")
             seen = io.StringIO()
             with contextlib.redirect_stdout(seen):
                 rea.find_managed(rea.Case(folder), "Payment is late")

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Sets up Pixel-REA on an Apple silicon Mac, from nothing: Java 21, Node, .NET, REA, Ghidra, zword, ILSpy,
-# Vineflower, the pixel-rea command, and the skill for Claude and Antigravity. Safe to run again; it skips whatever is already right.
+# Sets up Pixel-REA on an Apple silicon Mac, from nothing: Java 21, Node, .NET, Python, REA, Ghidra, zword, ILSpy,
+# Vineflower, FoxLift, the PowerBuilder reader, the pixel-rea command, and the skill for Claude and Antigravity. Safe to run again; it skips whatever is already right.
 # Every download is pinned to one version and checked against the checksum written here.
 set -euo pipefail
 
@@ -15,6 +15,9 @@ NETFX_VERSION=1.0.3 # Microsoft's reference files for .NET Framework 4.8; ILSpy 
 NETFX_SHA256=8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2
 VINEFLOWER_VERSION=1.12.0
 VINEFLOWER_SHA256=1dfcfe974395734fa467ce620661c7623d05ba83670de0529b1fbd63ff548b9d
+FOXLIFT_VERSION=1.0.0
+FOXLIFT_SHA256=cdaf723393afdc5d83c37fd3f962cf888f72f9071e2a5fab07b50cafac21560d
+FOXLIFT_URL=https://files.pythonhosted.org/packages/3e/6c/03b61938675c9b0d0b7d734d2641c7a7c3450d54e82ed32d8a0389f6a6af/foxlift-1.0.0-py3-none-any.whl
 REA_VERSION=6.8.0 # the lock file in engines/rea decides; this is checked against it below
 
 REPO="$(cd "$(dirname "$0")" && pwd -P)"
@@ -26,6 +29,10 @@ GHIDRA_DIR="$HOME/Applications/ghidra_${GHIDRA_VERSION}_PUBLIC"
 ILSPY_DIR="$OPT/ilspy-$ILSPY_VERSION"
 NETFX_DIR="$OPT/netfx48-refs-$NETFX_VERSION"
 VINEFLOWER_DIR="$OPT/vineflower-$VINEFLOWER_VERSION"
+FOXLIFT_DIR="$OPT/foxlift-$FOXLIFT_VERSION"
+# The PowerBuilder reader is built from this repository, so its version is a fingerprint of its files: any change rebuilds it.
+PBREAD_VERSION="$(cd "$REPO/engines/powerbuilder" && find src tables build.sh -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
+PBREAD_DIR="$OPT/pbread-$PBREAD_VERSION"
 
 say() { printf '\n== %s\n' "$1"; }
 fail() { printf '\nSTOPPED: %s\n' "$1" >&2; exit 1; }
@@ -41,7 +48,7 @@ fetch() { # fetch URL SHA256 FILE
   echo "$2  $WORK/$3" | shasum -a 256 -c - >/dev/null || fail "$3 does not match its checksum. Nothing was installed from it."
 }
 
-say "Java 21, Node and .NET"
+say "Java 21, Node, .NET and Python"
 JAVA_DIR="$(brew --prefix)/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
 [ -x "$JAVA_DIR/bin/java" ] || brew install openjdk@21
 command -v npm >/dev/null || brew install node
@@ -55,6 +62,14 @@ find_dotnet() { # any Homebrew .NET that can run ILSpy (version 10 or newer)
 }
 DOTNET="$(find_dotnet)" || { brew install dotnet@10; DOTNET="$(find_dotnet)" || fail ".NET did not install."; }
 echo "dotnet $("$DOTNET" --version)"
+find_python() { # FoxLift needs 3.10 or newer; the Python that comes with Apple's tools is 3.9
+  for p in "$(brew --prefix)"/bin/python3 "$(brew --prefix)"/opt/python@3.1[0-9]/bin/python3.1[0-9]; do
+    if [ -x "$p" ] && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then echo "$p"; return 0; fi
+  done
+  return 1
+}
+PYTHON="$(find_python)" || { brew install python@3.13; PYTHON="$(find_python)" || fail "Python did not install."; }
+"$PYTHON" --version
 
 say "zword $ZWORD_VERSION"
 if [ ! -x "$ZWORD_DIR/zword" ]; then
@@ -66,7 +81,7 @@ if [ ! -x "$ZWORD_DIR/zword" ]; then
 fi
 "$ZWORD_DIR/zword" --version
 
-say "ILSpy $ILSPY_VERSION and Vineflower $VINEFLOWER_VERSION"
+say "ILSpy $ILSPY_VERSION, Vineflower $VINEFLOWER_VERSION, FoxLift $FOXLIFT_VERSION and the PowerBuilder reader"
 NUGET=https://api.nuget.org/v3-flatcontainer
 if [ ! -f "$ILSPY_DIR/ilspycmd.dll" ]; then
   fetch "$NUGET/ilspycmd.any/$ILSPY_VERSION/ilspycmd.any.$ILSPY_VERSION.nupkg" "$ILSPY_SHA256" ilspy.zip
@@ -86,6 +101,19 @@ if [ ! -f "$VINEFLOWER_DIR/vineflower.jar" ]; then
   mkdir -p "$VINEFLOWER_DIR"
   cp "$WORK/vineflower.jar" "$VINEFLOWER_DIR/"
 fi
+if [ ! -f "$FOXLIFT_DIR/foxlift/cli.py" ]; then
+  fetch "$FOXLIFT_URL" "$FOXLIFT_SHA256" foxlift.zip
+  mkdir -p "$FOXLIFT_DIR"
+  unzip -q "$WORK/foxlift.zip" -d "$FOXLIFT_DIR"
+fi
+if [ ! -f "$PBREAD_DIR/pbread.dll" ]; then
+  "$REPO/engines/powerbuilder/build.sh" "$DOTNET" "$WORK/pbread" || fail "The PowerBuilder reader did not compile."
+  for old in "$OPT"/pbread-*; do if [ -f "$old/pbread.dll" ]; then rm -rf "$old"; fi; done
+  mkdir -p "$PBREAD_DIR"
+  cp "$WORK"/pbread/* "$PBREAD_DIR/"
+fi
+PYTHONPATH="$FOXLIFT_DIR" PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m foxlift --version
+echo "PowerBuilder reader $PBREAD_VERSION"
 DOTNET_ROLL_FORWARD=LatestMajor "$DOTNET" "$ILSPY_DIR/ilspycmd.dll" --disable-updatecheck --version | head -1
 "$JAVA_DIR/bin/java" -jar "$VINEFLOWER_DIR/vineflower.jar" --help 2>&1 | head -1 | tr -d '='
 
@@ -133,7 +161,10 @@ cat >"$STATE/config.json" <<EOF
  "dotnet": {"version": "$("$DOTNET" --version)", "path": "$DOTNET"},
  "ilspy": {"version": "$ILSPY_VERSION", "path": "$ILSPY_DIR/ilspycmd.dll"},
  "netfx": {"version": "$NETFX_VERSION", "path": "$NETFX_DIR/v4.8"},
- "vineflower": {"version": "$VINEFLOWER_VERSION", "path": "$VINEFLOWER_DIR/vineflower.jar"}
+ "vineflower": {"version": "$VINEFLOWER_VERSION", "path": "$VINEFLOWER_DIR/vineflower.jar"},
+ "python": {"version": "$("$PYTHON" -c 'import platform; print(platform.python_version())')", "path": "$PYTHON"},
+ "foxlift": {"version": "$FOXLIFT_VERSION", "path": "$FOXLIFT_DIR"},
+ "pbread": {"version": "$PBREAD_VERSION", "path": "$PBREAD_DIR/pbread.dll"}
 }
 EOF
 

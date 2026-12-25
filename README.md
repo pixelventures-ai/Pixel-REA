@@ -6,6 +6,8 @@ Reads old compiled programs that have no source code, and picks the right engine
 |---|---|---|
 | .NET | ILSpy | C# source files, close to the original |
 | Java | Vineflower | Java source files, close to the original |
+| PowerBuilder | pbread (in this repository) | PowerScript for every window and object, and the SQL in DataWindows |
+| FoxPro | FoxLift | FoxPro source, and forms, classes, reports and menus as text |
 | Windows, Linux, Mac | zword in seconds, then Ghidra (through REA) for what zword could not finish | C-like text for each function |
 
 Private. Used only by Ahmed, in his consulting work.
@@ -34,7 +36,7 @@ By hand:
 |---|---|
 | `pixel-rea open FILE` | Says what the program is and reads all of it (seconds) |
 | `pixel-rea fill FILE` | Windows, Linux, Mac: Ghidra completes the rest (minutes; hours for very large programs) |
-| `pixel-rea show FILE NAME` | One function, .NET or Java type, or `Type.member`; `--both` to cross-check |
+| `pixel-rea show FILE NAME` | One function, type, object, or `Type.member`; `--both` to cross-check |
 | `pixel-rea find FILE "Invoice total"` | Finds the code behind something seen on screen |
 | `pixel-rea status` | Lists every program opened on this Mac |
 
