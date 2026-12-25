@@ -1,9 +1,12 @@
 # Pixel-REA
 
-Reads old compiled programs that have no source code, using two engines and keeping the better answer for each function.
+Reads old compiled programs that have no source code, and picks the right engine for each.
 
-- **zword** (Rust) reads a whole program in seconds.
-- **Ghidra**, driven through **REA**, fills in every function zword could not finish and the ones it never found.
+| Program | Engine | What comes out |
+|---|---|---|
+| .NET | ILSpy | C# source files, close to the original |
+| Java | Vineflower | Java source files, close to the original |
+| Windows, Linux, Mac | zword in seconds, then Ghidra (through REA) for what zword could not finish | C-like text for each function |
 
 Private. Used only by Ahmed, in his consulting work.
 
@@ -20,13 +23,18 @@ Needs an Apple silicon Mac with Apple's command line tools and Homebrew. The ins
 
 ## Use it
 
-Tell Claude what you want to know about the program. By hand:
+**Claude Code:** say what you want to know about the program, from any folder. Or type `/pixel-rea`.
+
+**Antigravity** (the app and `agy`): type `/pixel-rea`, then the program's path and your question. Start a new
+conversation after installing. When it asks to run `pixel-rea`, allow it.
+
+By hand:
 
 | Command | What it does |
 |---|---|
-| `pixel-rea open FILE` | Says what the program is and reads every function (seconds) |
-| `pixel-rea fill FILE` | Ghidra completes the rest (minutes; hours for very large programs) |
-| `pixel-rea show FILE FUNCTION` | The best answer for one function; `--both` shows both engines |
+| `pixel-rea open FILE` | Says what the program is and reads all of it (seconds) |
+| `pixel-rea fill FILE` | Windows, Linux, Mac: Ghidra completes the rest (minutes; hours for very large programs) |
+| `pixel-rea show FILE NAME` | One function, .NET or Java type, or `Type.member`; `--both` to cross-check |
 | `pixel-rea find FILE "Invoice total"` | Finds the code behind something seen on screen |
 | `pixel-rea status` | Lists every program opened on this Mac |
 

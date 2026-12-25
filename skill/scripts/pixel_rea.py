@@ -1,17 +1,19 @@
 #!/usr/bin/env -S python3 -I
-"""pixel-rea: read compiled programs with two engines and keep the better answer.
+"""pixel-rea: read compiled programs and keep the best answer the engines can give.
 
-zword (Rust) answers first because it takes seconds. When its answer is incomplete, Ghidra answers
-instead, driven through REA. Every program gets a private case folder outside any repository.
+Windows, Linux and Mac programs: zword (Rust) answers first because it takes seconds. When its answer is incomplete,
+Ghidra answers instead, driven through REA. .NET programs go to ILSpy and Java programs to Vineflower, which recover
+readable source files. Every program gets a private case folder outside any repository.
 
-    pixel-rea open FILE            identify it, read every function with zword, write code/
-    pixel-rea fill FILE            run Ghidra on the whole program and replace incomplete functions
-    pixel-rea find FILE TEXT       which functions use a message, or an 0xaddress
-    pixel-rea show FILE FUNCTION   best answer for one function (name or 0xaddress); --both for both engines
-    pixel-rea ask  FILE COMMAND .. any read-only zword question (callers, callees, find-string, xrefs ...)
+    pixel-rea open FILE            identify it and read all of it into code/ (--again after adding missing libraries)
+    pixel-rea fill FILE            Windows, Linux, Mac: Ghidra completes what zword could not
+    pixel-rea find FILE TEXT       the code that uses a message, a name or an 0xaddress
+    pixel-rea show FILE NAME       one function (name or 0xaddress), or one .NET or Java type or Type.member;
+                                   --both adds the second engine, or the raw instructions for .NET and Java
+    pixel-rea ask  FILE COMMAND .. Windows, Linux, Mac: any read-only zword question (callers, xrefs, pe-imports ...)
     pixel-rea status [FILE]        what is known about one case, or a list of all cases
 
-Neither engine ever runs the program being studied.
+No engine ever runs the program being studied.
 """
 import argparse
 import base64
@@ -42,6 +44,9 @@ NO_STORE = {"resources", "inspect"}
 ASK_BY_PATH = NO_STORE | {"decompile", "sweep-export"}  # the rest take zword's ID for a file it has read
 
 
+ENGINES = {"native": ("zword", "rea", "ghidra"), "dotnet": ("ilspy", "netfx"), "java": ("vineflower", "java")}
+
+
 class Stop(Exception):
     """A problem to report in plain words. code: 2 bad request, 3 engine failed, 4 not a job for these engines."""
 
@@ -66,7 +71,7 @@ def confine(folder, env=None):
     folder, no access to keys and logins, and none of this session's own variables."""
     quote = lambda p: '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
     inside = lambda paths: " ".join(f"(subpath {quote(p)})" for p in paths)
-    private = [HOME / name for name in (".ssh", ".aws", ".gnupg", ".config", ".claude", ".claude.json", ".codex", ".cursor",
+    private = [HOME / name for name in (".ssh", ".aws", ".gnupg", ".config", ".claude", ".claude.json", ".codex", ".cursor", ".gemini",
                                         ".netrc", ".npmrc", ".git-credentials", "Library/Keychains", "Library/Mail",
                                         "Library/Messages", "Library/Application Support")]
     profile = ("(version 1)(allow default)"
@@ -91,7 +96,7 @@ PROTECTED = {".vmp0": "VMProtect", ".vmp1": "VMProtect", ".themida": "Themida", 
 
 
 def identify(path):
-    """Read headers only. Returns kind, label, native (can the two engines read it?), notes, elf_base."""
+    """Read headers only. Returns kind, label, reader (native, dotnet, java, or None when nothing here reads it), notes, elf_base."""
     path = Path(path)
     if path.is_dir():
         raise Stop(f"{path} is a folder. Point at the program file inside it.")
@@ -105,8 +110,8 @@ def identify(path):
             raise Stop(f"{path.name} has a damaged or cut-off header, so it cannot be identified.", 4)
 
 
-def _info(kind, label, native, notes=(), elf_base=0):
-    return {"kind": kind, "label": label, "native": native, "notes": list(notes), "elf_base": elf_base}
+def _info(kind, label, reader, notes=(), elf_base=0):
+    return {"kind": kind, "label": label, "reader": reader, "notes": list(notes), "elf_base": elf_base}
 
 
 def _identify(path, data):
@@ -117,22 +122,24 @@ def _identify(path, data):
         wide, order = data[4] == 2, "<" if data[5] == 1 else ">"
         etype, machine = struct.unpack_from(order + "HH", data, 16)
         base = GHIDRA_PIE_BASE if etype == 3 and _elf_lowest_load(data, wide, order) == 0 else 0
-        return _info("elf", f"Linux program, {ELF_MACHINES.get(machine, f'machine {machine}')}", True, elf_base=base)
+        return _info("elf", f"Linux program, {ELF_MACHINES.get(machine, f'machine {machine}')}", "native", elf_base=base)
     if head in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
-        return _info("macho", "Mac program", True)
+        return _info("macho", "Mac program", "native")
     if head in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
         # Java classes share this signature. A fat Mac file has a small slice count here; Java has a version >= 45.
         if struct.unpack_from(">I", data, 4)[0] < 45:
-            return _info("macho-fat", "Mac program for several processors", True)
-        return _info("java", "Java class", False, ["Java: use Vineflower, which gives far better Java than either engine here."])
+            return _info("macho-fat", "Mac program for several processors", "native")
+        return _info("java", "Java class", "java", ["One class on its own. Open the JAR it came from if you have it: names and types come out better."])
     if head == b"PK\x03\x04":
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
         if any(n.endswith(".class") for n in names) or "META-INF/MANIFEST.MF" in names:
-            return _info("java", "Java archive", False,
-                         ["Java: use Vineflower, which gives far better Java than either engine here."])
-        return _info("archive", "ZIP archive", False, ["Unzip it, then open the program files inside."])
-    return _info("unknown", "unrecognised file", False,
+            web, server = any(n.startswith("WEB-INF/") for n in names), "META-INF/application.xml" in names
+            return _info("java", "Java server application (EAR)" if server else "Java web application (WAR)" if web else "Java archive", "java")
+        if any(n.lower().endswith((".jar", ".war")) for n in names):
+            return _info("archive", "ZIP archive holding Java archives", None, ["Unzip it, then open the JAR and WAR files inside."])
+        return _info("archive", "ZIP archive", None, ["Unzip it, then open the program files inside."])
+    return _info("unknown", "unrecognised file", None,
                  ["Not a Windows, Linux or Mac program. Try REA's inspect-artifact on it."])
 
 
@@ -151,9 +158,9 @@ def _elf_lowest_load(data, wide, order):
 def _identify_pe(data):
     at = struct.unpack_from("<I", data, 0x3C)[0]
     if data[at:at + 2] == b"NE":
-        return _info("ne", "16-bit Windows program", True, ["Very old format. Check every answer against Ghidra."])
+        return _info("ne", "16-bit Windows program", "native", ["Very old format. Check every answer against Ghidra."])
     if data[at:at + 4] != b"PE\0\0":
-        return _info("dos", "DOS program", False, ["DOS program: open it in REA with the Ghidra engine by hand."])
+        return _info("dos", "DOS program", None, ["DOS program: open it in REA with the Ghidra engine by hand."])
     machine, sections = struct.unpack_from("<HH", data, at + 4)
     opt_size = struct.unpack_from("<H", data, at + 20)[0]
     opt = at + 24
@@ -164,25 +171,24 @@ def _identify_pe(data):
     label = f"Windows program, {MACHINES.get(machine, hex(machine))}"
     for name, tool in PROTECTED.items():
         if name in names:
-            return _info("pe-protected", f"{label}, protected with {tool}", False,
+            return _info("pe-protected", f"{label}, protected with {tool}", None,
                          [f"{tool} is a commercial protector. Neither engine can read through it; "
                           "defeating it is a legal question before it is a technical one."])
     for name, tool in PACKED.items():
         if name in names:
-            return _info("pe-packed", f"{label}, compressed with {tool}", False,
+            return _info("pe-packed", f"{label}, compressed with {tool}", None,
                          ["Unpack it first (for UPX: upx -d on a copy), then open the unpacked file."])
     if clr:
-        return _info("dotnet", ".NET program", False,
-                     [".NET: use ILSpy (ilspycmd), which recovers near-original C#. These engines are the wrong tool."])
+        return _info("dotnet", ".NET program", "dotnet", _dotnet_notes(data, starts, clr))
     has = lambda pattern: re.search(pattern, data, re.I) is not None
     if has(rb"msvbvm[56]0\.dll"):
-        return _info("vb6", f"{label}, Visual Basic 5 or 6", True,
+        return _info("vb6", f"{label}, Visual Basic 5 or 6", "native",
                      ["Visual Basic: much of the logic may be p-code or runtime calls, so expect gaps in both engines."])
     if has(rb"pbvm\d{2,3}\.dll"):
-        return _info("powerbuilder", f"{label}, PowerBuilder", False,
+        return _info("powerbuilder", f"{label}, PowerBuilder", None,
                      ["PowerBuilder logic is in its own bytecode (.pbd files). Needs a PowerBuilder decompiler."])
     if has(rb"vfp\d{1,2}[rt]\w*\.dll"):
-        return _info("foxpro", f"{label}, Visual FoxPro", False,
+        return _info("foxpro", f"{label}, Visual FoxPro", None,
                      ["FoxPro logic is in its own bytecode. Needs a FoxPro decompiler."])
     notes = []
     if has(rb"software\\(borland\\delphi|codegear|embarcadero)"):
@@ -190,7 +196,23 @@ def _identify_pe(data):
         notes.append("Delphi: zword 0.2.4 is reported to get most calls wrong. Run fill, and trust Ghidra's version.")
     elif machine == 0x14C:
         notes.append("Old 32-bit Windows code: zword leaves many functions incomplete. Run fill before drawing conclusions.")
-    return _info("pe", label, True, notes)
+    return _info("pe", label, "native", notes)
+
+
+def _dotnet_notes(data, sections, clr):
+    notes = []
+    for start in sections:
+        size, address, raw_size, raw = struct.unpack_from("<IIII", data, start + 8)
+        if address <= clr < address + max(size, raw_size):
+            if not struct.unpack_from("<I", data, raw + clr - address + 16)[0] & 1:  # the "only .NET code" flag
+                notes.append("Part of this file is ordinary machine code (C++/CLI). Only its .NET part is recovered here.")
+            break
+    for mark, tool in ((b"DotfuscatorAttribute", "Dotfuscator"), (b"ConfusedByAttribute", "ConfuserEx"),
+                       (b"SmartAssembly.Attributes", "SmartAssembly"), (b"ObfuscarAttribute", "Obfuscar"),
+                       (b"BabelObfuscatorAttribute", "Babel")):
+        if data.find(mark) >= 0:
+            notes.append(f"Scrambled with {tool}: the logic is readable but names are not, and some methods may be hidden. Go by texts and what is called.")
+    return notes
 
 
 # ---------------------------------------------------------------- is zword's answer good enough?
@@ -258,6 +280,22 @@ class Case:
         if child.returncode:
             raise Stop(f"REA/Ghidra failed: {(err.strip() or out.strip())[-900:]}", 3)
         return json.loads(out)
+
+    # -- ILSpy, Vineflower and javap
+    def managed(self, tool, *args, check=True):
+        if tool == "ilspy":
+            command = [engine("dotnet")["path"], engine("ilspy")["path"], "--disable-updatecheck", *args]
+            extra = {"DOTNET_ROLL_FORWARD": "LatestMajor", "DOTNET_EnableDiagnostics": "0", "DOTNET_gcServer": "0",
+                     "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
+        else:
+            java = Path(engine("java")["path"]) / "bin"
+            command = [str(java / "javap"), *args] if tool == "javap" else [str(java / "java"), "-jar", engine("vineflower")["path"], *args]
+            extra = {"JAVA_HOME": str(java.parent)}
+        locked, env = confine(self.dir, extra)
+        run = subprocess.run([*locked, *command], capture_output=True, text=True, errors="replace", env=env, cwd=self.dir)
+        if check and run.returncode:
+            raise Stop(f"{tool} failed: {(run.stderr or run.stdout).strip()[-900:]}", 3)
+        return run
 
     def ghidra_text(self, address):
         """Ghidra's text for a zword address, from the whole-program run or an earlier single run."""
@@ -337,7 +375,7 @@ def make_case(path, digest, info):
             raise Stop(f"{path.name} changed while it was being copied. Try again.")
     copy.chmod(0o400)
     meta = {"source": str(path.resolve()), "sha256": digest, "target": safe, "info": info, "zword_id": sha256(copy),
-            "engines": {name: engine(name)["version"] for name in ("zword", "rea", "ghidra")}, "ghidra": "not run"}
+            "engines": {name: engine(name)["version"] for name in ENGINES[info["reader"]]}, "ghidra": "not run"}
     (folder / "case.json").write_text(json.dumps(meta, indent=1))
     return Case(folder)
 
@@ -397,11 +435,296 @@ def write_code(case):
     return tally
 
 
+# ---------------------------------------------------------------- .NET and Java: whole source files, not functions
+
+READERS = {"dotnet": ("ilspy", ".cs"), "java": ("vineflower", ".java")}
+INNER_LIMIT = 4 << 30  # stop unpacking an archive that claims to hold more than this
+
+
+def managed_gaps(reader, text):
+    """(broken, unsure): code the decompiler could not recover, and places it marked as a guess."""
+    if reader == "dotnet":
+        broken = len(re.findall(r"DecompilerException|Error decompiling|/\*Error", text))
+        return broken, len(re.findall(r"Unknown result type|Expected \w+, but got Unknown", text))
+    broken = text.count("$VF: Couldn't be decompiled")
+    return broken, text.count("$VF: ") - broken
+
+
+def managed_state(broken, unsure):
+    if broken:
+        return f"INCOMPLETE: {broken} part(s) could not be recovered"
+    return f"complete, with {unsure} place(s) marked as a guess" if unsure else "complete"
+
+
+def unpack_inner(case):
+    """Copy out the archives a Java program carries inside it, so each can be opened as its own program."""
+    found, room = [], INNER_LIMIT
+    if not zipfile.is_zipfile(case.target):
+        return found
+    folder = case.dir / "inside"
+    shutil.rmtree(folder, ignore_errors=True)
+    with zipfile.ZipFile(case.target) as z:
+        for item in z.infolist():
+            if item.is_dir() or not item.filename.lower().endswith((".jar", ".war", ".ear", ".rar")):
+                continue
+            folder.mkdir(exist_ok=True)
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", item.filename.replace("\\", "/").rsplit("/", 1)[-1])[-120:].lstrip(".") or "inner.jar"
+            out = folder / safe
+            if out.exists():
+                out = folder / f"{len(found)}-{safe}"
+            with z.open(item) as src, open(out, "wb") as dst:
+                while block := src.read(1 << 20):
+                    room -= len(block)
+                    if room < 0:
+                        raise Stop(f"{case.meta['target']} unpacks to more than {INNER_LIMIT >> 30} GB. Unpack it by hand.", 3)
+                    dst.write(block)
+            found.append({"name": item.filename, "file": out.name, "bytes": out.stat().st_size})
+    return found
+
+
+def read_managed(case):
+    """ILSpy or Vineflower writes the whole program into code/ as source files."""
+    reader = case.meta["info"]["reader"]
+    name, suffix = READERS[reader]
+    fresh, beside = case.dir / "code.new", Path(case.meta["source"]).parent
+    shutil.rmtree(fresh, ignore_errors=True)
+    fresh.mkdir()
+    if reader == "dotnet":
+        near = ["-r", str(beside)] if beside.is_dir() else []
+        run = case.managed("ilspy", "-p", "--nested-directories", "--ignore-decompilation-errors", *near,
+                           "-r", engine("netfx")["path"], "-o", str(fresh.resolve()), str(case.target.resolve()))
+    else:
+        case.meta["inner"] = unpack_inner(case)
+        jars = [case.dir / "inside" / i["file"] for i in case.meta["inner"]] + (sorted(beside.glob("*.jar"))[:300] if beside.is_dir() else [])
+        near = [f"-e={jar}" for jar in jars if "," not in str(jar) and jar.name != Path(case.meta["source"]).name]
+        run = case.managed("vineflower", "--folder", "--error-message=This part could not be recovered.", *near, str(case.target.resolve()), str(fresh.resolve()))
+    (case.dir / "decompiler.log").write_text(run.stdout + run.stderr)
+    sources = sorted(fresh.rglob("*" + suffix))
+    if not sources and not case.meta.get("inner"):
+        raise Stop(f"{name} produced no source: {(run.stderr or run.stdout).strip()[-600:] or 'the program holds no code of its own'}", 3)
+    shipped = set()  # some programs carry their own original source
+    if reader == "java" and zipfile.is_zipfile(case.target):
+        with zipfile.ZipFile(case.target) as z:
+            shipped = {n for n in z.namelist() if n.endswith(suffix)}
+    tally = {"files": 0, "original": 0, "incomplete": 0, "unsure": 0, "other": sum(f.is_file() for f in fresh.rglob("*")) - len(sources)}
+    rows = []
+    for file in sources:
+        where = str(file.relative_to(fresh))
+        if where in shipped:
+            tally["original"] += 1
+            rows.append(f"{where}\toriginal\tthe maker's own source, found inside the program\n")
+            continue
+        tally["files"] += 1
+        broken, unsure = managed_gaps(reader, file.read_text(errors="replace"))
+        tally["incomplete"] += bool(broken)
+        tally["unsure"] += bool(unsure and not broken)
+        rows.append(f"{where}\t{name}\t{managed_state(broken, unsure)}\n")
+    short = sum(len(f.stem) <= 2 or not f.stem.isascii() for f in sources)
+    case.meta["scrambled"] = len(sources) >= 10 and short > 0.4 * len(sources)
+    (case.dir / "index.tsv").write_text("file\tengine\tstate\n" + "".join(rows))
+    shutil.rmtree(case.code, ignore_errors=True)
+    fresh.rename(case.code)
+    case.meta["tally"] = tally
+    case.save()
+
+
+TYPE_LINE = re.compile(r"^\s*(?:(?:public|private|protected|internal|static|sealed|non-sealed|abstract|partial|final|readonly|unsafe|new"
+                       r"|strictfp|file|ref)\s+)*(?:(?:class|struct|interface|enum|@interface|record(?:\s+(?:class|struct))?)\s+"
+                       r"|delegate\s+[\w<>\[\],.?]+\s+(?=[\w$]+(?:<[^()]*>)?\())([A-Za-z_@$][\w$]*)")
+QUOTED = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+
+
+def outline(lines):
+    """Every member as (type, name, first line, last line), going by the steady indentation both decompilers write."""
+    members, stack, notes_from, i = [], [], None, 0
+    depth = lambda text: len(text) - len(text.lstrip())
+    while i < len(lines):
+        line, bare = lines[i], lines[i].strip()
+        if not bare or bare[0] in "{}*#" or bare.startswith(("//", "/*")):
+            i += 1
+            continue
+        indent = depth(line)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        kind = TYPE_LINE.match(line)
+        if kind:
+            stack.append((indent, kind.group(1)))
+            notes_from = None
+        elif stack and re.fullmatch(r"\[.*\]|@[\w.]+(\(.*\))?", bare):  # an attribute or annotation on its own line
+            notes_from = i if notes_from is None else notes_from
+        elif stack:
+            end = _member_end(lines, i, indent, depth)
+            named = re.search(r"([A-Za-z_~$][\w$]*)(?:<[^()]*>)?\(", bare) or re.search(r"([A-Za-z_$][\w$]*)\s*(?:\[[^\]]*\])?\s*(?:=|\{|;|,|$)", bare)
+            members.append((".".join(name for _, name in stack), named.group(1) if named else "", i if notes_from is None else notes_from, end))
+            notes_from, i = None, end
+        i += 1
+    return members
+
+
+def _member_end(lines, start, indent, depth):
+    opened, inside = False, 0  # inside: round brackets still open, as when parameters run over several lines
+    for k in range(start, len(lines)):
+        bare = lines[k].strip()
+        if not bare:
+            continue
+        if k > start and depth(lines[k]) < indent:
+            return k - 1
+        level = depth(lines[k]) == indent
+        plain = QUOTED.sub("", bare)
+        inside += plain.count("(") - plain.count(")")
+        if level and k > start and bare.startswith("}"):
+            return k
+        if k == start and bare.endswith("}") and "{" in bare:
+            return k
+        if (level and bare == "{") or ((k == start or level and bare[0] == ")") and bare.endswith("{")):
+            opened = True
+        if not opened and inside <= 0 and bare.endswith((";", ",")):
+            return k
+    return len(lines) - 1
+
+
+def source_files(case):
+    suffix = READERS[case.meta["info"]["reader"]][1]
+    for row in (case.dir / "index.tsv").read_text().splitlines()[1:]:
+        where, made_by, _ = row.split("\t")
+        if where.endswith(suffix):
+            yield where, (case.code / where).read_text(errors="replace").splitlines(), made_by
+
+
+def space_of(lines):
+    """The namespace or package a file declares."""
+    for line in lines:
+        found = re.match(r"\s*(?:namespace|package)\s+([\w.@]+)", line)
+        if found:
+            return found.group(1)
+    return ""
+
+
+def managed_matches(case, wanted):
+    """Where a name lives: ("type", file, full type name, first line, last line, engine) or the same for "member"."""
+    wanted = re.sub(r"[$+/]", ".", wanted).strip(".")
+    ends = lambda full: full == wanted or full.endswith("." + wanted)
+    types, members = [], []
+    for where, lines, made_by in source_files(case):
+        space, stack = space_of(lines), []
+        for i, line in enumerate(lines):
+            kind = TYPE_LINE.match(line)
+            if kind:
+                indent = len(line) - len(line.lstrip())
+                stack = [s for s in stack if s[0] < indent] + [(indent, kind.group(1))]
+                full = ".".join(filter(None, [space, *(name for _, name in stack)]))
+                if ends(full):
+                    last = i if line.rstrip().endswith(";") else next(
+                        (k for k in range(i + 1, len(lines)) if lines[k].startswith(line[:indent] + "}")), len(lines) - 1)
+                    types.append(("type", where, full, i, last, made_by))
+        for owner, name, first, last in outline(lines):
+            full = ".".join(filter(None, [space, owner]))
+            if ends(f"{full}.{name}"):
+                members.append(("member", where, full, first, last, made_by))
+    return types or members
+
+
+def raw_instructions(case, full, member):
+    """The instructions themselves (IL or Java bytecode) for a type, or for one member of it."""
+    simple = full.rsplit(".", 1)[-1]
+    if case.meta["info"]["reader"] == "dotnet":
+        lines_of = {where: lines for where, lines, _ in source_files(case)}
+        space = max((space_of(lines) for lines in lines_of.values() if full.startswith(space_of(lines) + ".")), key=len, default="")
+        inner = full[len(space) + 1:] if space else full
+        run = case.managed("ilspy", "-il", "-t", (space + "." if space else "") + inner.replace(".", "+"), str(case.target.resolve()), check=False)
+        text = run.stdout
+        if member:
+            name = r"\.c?ctor" if member == simple else rf"(?:[\w.]*\.)?(?:[gs]et_|add_|remove_)?{re.escape(member)}"
+            blocks = re.findall(r"^[ \t]*\.method\b.*?^[ \t]*\} // end of method [^\n]*", text, re.M | re.S)
+            text = "\n\n".join(b for b in blocks if re.search(rf"// end of method .*::{name}$", b))
+        return text
+    options = [full.replace(".", "/")]
+    while "/" in options[-1]:
+        options.append("$".join(options[-1].rsplit("/", 1)))
+    subject = str(case.target.resolve())
+    if zipfile.is_zipfile(case.target):
+        with zipfile.ZipFile(case.target) as z:
+            entry = next((n for o in options for n in z.namelist() if n == o + ".class" or n.endswith("/" + o + ".class")), None)
+        if entry is None:
+            return ""
+        subject = f"jar:{case.target.resolve().as_uri()}!/{entry}"
+    text = case.managed("javap", "-c", "-p", "-constants", subject, check=False).stdout
+    if member:
+        blocks = re.split(r"\n\s*\n", text)
+        name = rf"[\w.$]*\b{re.escape(simple)}" if member == simple else re.escape(member)
+        text = "\n\n".join(b for b in blocks if re.search(rf"(?<![\w$.]){name}\(", re.sub(r"^Compiled from.*\n.*\{\n", "", b).lstrip("\n").split("\n")[0]))
+    return text
+
+
+def show_managed(case, a):
+    name, suffix = READERS[case.meta["info"]["reader"]]
+    found = managed_matches(case, a.function)
+    if not found:
+        raise Stop(f"Nothing is called {a.function}. Use Type, Type.member or a longer dotted name; find searches the text.")
+    owners = sorted({f[2] for f in found})
+    if len(owners) > 1:
+        kind = "" if found[0][0] == "type" else "." + a.function.rsplit(".", 1)[-1]
+        raise Stop(f"{len(owners)} places match. Pick one:\n" + "\n".join(f"  {o}{kind}" for o in owners[:40]))
+    member = a.function.replace("$", ".").rsplit(".", 1)[-1] if found[0][0] == "member" else None
+    label, parts, broken = owners[0] + (f".{member}" if member else ""), {}, 0
+    for _, where, full, first, last, made_by in found:
+        lines = (case.code / where).read_text(errors="replace").splitlines()
+        parts.setdefault(made_by, []).append(f"// {where}:{first + 1}\n" + "\n".join(lines[first:last + 1]))
+    if "original" in parts:
+        emit(case, label, "original", "the maker's own source, found inside the program; check it is the same version",
+             "\n\n".join(parts["original"]) + "\n", None, a.all, suffix)
+    if name in parts:
+        text = "\n\n".join(parts[name]) + "\n"
+        broken, unsure = managed_gaps(case.meta["info"]["reader"], text)
+        emit(case, label, name, managed_state(broken, unsure), text, None, a.all, suffix)
+    if a.both or broken:
+        raw = raw_instructions(case, owners[0], member)
+        if not raw.strip():
+            raise Stop("The raw instructions for this could not be listed.", 3)
+        emit(case, label, "raw", "the program's own instructions, not a guess", raw, None, a.all, ".txt")
+
+
+def find_managed(case, text):
+    """Every line of recovered source, settings and resources that holds a text, with the member it sits in."""
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    hits = keys = 0
+    for file in sorted(case.code.rglob("*")):
+        if not file.is_file() or file.stat().st_size > 50_000_000 or b"\0" in (raw := file.read_bytes())[:4096]:
+            continue
+        lines = raw.decode("utf-8", "replace").splitlines()
+        rows = [i for i, line in enumerate(lines) if text in line or escaped in line]
+        if not rows:
+            continue
+        members = outline(lines) if file.suffix in (".cs", ".java") else []
+        for i in rows:
+            hits += 1
+            if hits > 60:
+                continue
+            owner = next((f"{o}.{n}" for o, n, first, last in members if first <= i <= last), "")
+            print(f"{file.relative_to(case.code)}:{i + 1}  {owner}\n    {lines[i].strip()[:200]}")
+            key = None
+            if file.suffix == ".resx":
+                key = next((m.group(1) for k in range(i, max(i - 4, -1), -1) if (m := re.search(r'<data name="([^"]+)"', lines[k]))), None)
+            elif file.suffix == ".properties" and "META-INF" not in file.parts:
+                key = re.split(r"\s*[=:]", lines[i].strip(), maxsplit=1)[0]
+            if key and key != text:
+                keys += 1
+                print(f"    the code asks for this text by the name {key}: find that next")
+    if not hits:
+        print("That text is not in the recovered source, settings or resources. Try part of it, or upper and lower case.")
+    if hits > 60:
+        print(f"... {hits - 60} more. Use a longer piece of the text.")
+
+
+# ---------------------------------------------------------------- reports
+
 def report(case):
     info, t = case.meta["info"], case.meta.get("tally")
     print(f"{case.meta['target']}: {info['label']}")
     for note in info["notes"]:
         print(f"  note: {note}")
+    if info["reader"] in READERS:
+        return report_managed(case, t or {})
     if t:
         print(f"  functions: {t['functions']}")
         print(f"    read fully by zword:            {t['zword']}")
@@ -414,15 +737,45 @@ def report(case):
         print(f"  next: pixel-rea fill \"{case.meta['source']}\"   (minutes to hours, run it in the background)")
 
 
+def report_managed(case, t):
+    if case.meta.get("scrambled"):
+        print("  note: Most names are one or two letters: they were scrambled on purpose. Go by texts and what is called.")
+    if t.get("original"):
+        print(f"  THE MAKER'S OWN SOURCE is inside: {t['original']} file(s). Read those first (index.tsv marks them original).")
+    print(f"  source files recovered:           {t.get('files', 0)}")
+    print(f"    with parts not recovered:       {t.get('incomplete', 0)}")
+    print(f"    with places marked as a guess:  {t.get('unsure', 0)}")
+    print(f"  settings, pages and resources:    {t.get('other', 0)}")
+    inner = case.meta.get("inner") or []
+    if inner:
+        print(f"  archives inside it: {len(inner)}. Open the ones the vendor wrote; the rest are other people's libraries, and "
+              "their versions are worth checking for known weaknesses.")
+        for item in inner[:60]:
+            print(f"    {item['bytes']:>11,}  {case.dir / 'inside' / item['file']}")
+    if t.get("unsure") and case.meta["info"]["reader"] == "dotnet":
+        print("  Guesses usually mean a missing library. Put the program's other DLLs beside it, then: open --again")
+    print(f"  code: {case.code}")
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_open(a):
     case, digest = find_case(a.file)
     if case is None:
         info = identify(a.file)
-        if not info["native"]:
+        if not info["reader"]:
             raise Stop(f"{Path(a.file).name}: {info['label']}. " + " ".join(info["notes"]), 4)
         case = make_case(a.file, digest, info)
+    if case.meta["info"]["reader"] in READERS:
+        case.meta["source"] = str(Path(a.file).resolve())  # its neighbours may only be there now
+        if a.again or not (case.dir / "index.tsv").is_file():
+            read_managed(case)
+        return report(case)
+    twin = Path(a.file).with_suffix(".dll")
+    if case.meta["info"]["kind"] == "pe" and twin != Path(a.file) and twin.is_file() and identify(twin)["reader"] == "dotnet":
+        print(f"This file only starts {twin.name}, which is a .NET program. Open that one instead.")
+    if a.again:
+        (case.dir / "zword.tsv").unlink(missing_ok=True)
     if not (case.dir / "zword.tsv").is_file():
         part = case.dir / "zword.part.tsv"
         part.unlink(missing_ok=True)
@@ -434,6 +787,8 @@ def cmd_open(a):
 
 def cmd_fill(a):
     case = need_case(a.file)
+    if case.meta["info"]["reader"] in READERS:
+        raise Stop("Nothing to fill: .NET and Java programs are read whole by open.")
     if case.meta["ghidra"] != "done":
         resume = ["--resume"] if (case.ghidra / "decompile-journal.jsonl").is_file() else []
         case.meta["ghidra"] = "started, not finished"
@@ -447,6 +802,8 @@ def cmd_fill(a):
 
 def cmd_show(a):
     case = need_case(a.file)
+    if case.meta["info"]["reader"] in READERS:
+        return show_managed(case, a)
     run = case.zword("decompile", a.function, "--budget-ms", "60000", "--max-bytes", "1048576", check=False)
     try:
         reply = json.loads(run.stdout)
@@ -482,10 +839,10 @@ def cmd_show(a):
         raise Stop(f"Ghidra could not answer, so {'the text above is INCOMPLETE' if why and text else 'there is no second opinion'}. {failed}", 3)
 
 
-def emit(case, label, engine, state, text, address, everything):
+def emit(case, label, engine, state, text, address, everything, suffix=".c"):
     folder = case.dir / "answers"
     folder.mkdir(exist_ok=True)
-    file = folder / f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', label)[:80]}.{engine}.c"
+    file = folder / f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', label)[:80]}.{engine}{suffix}"
     file.write_text(text)
     lines = text.rstrip("\n").split("\n")
     print(f"// {label} | engine: {engine} | {state} | {len(lines)} lines | {file}")
@@ -513,6 +870,8 @@ def users_of(case, address, text=None):
 
 def cmd_find(a):
     case = need_case(a.file)
+    if case.meta["info"]["reader"] in READERS:
+        return find_managed(case, a.text)
     if re.fullmatch(r"0x[0-9a-fA-F]+", a.text):
         spots, more = [(int(a.text, 16), None)], False
     else:
@@ -540,7 +899,10 @@ def cmd_find(a):
 def cmd_ask(a):
     if a.command not in ASK:
         raise Stop(f"ask only runs questions that read: {', '.join(sorted(ASK))}")
-    run = need_case(a.file).zword(a.command, *a.rest, check=False)
+    case = need_case(a.file)
+    if case.meta["info"]["reader"] in READERS:
+        raise Stop(f"ask is for Windows, Linux and Mac programs. This one is readable source: use find and show, or grep {case.code}")
+    run = case.zword(a.command, *a.rest, check=False)
     sys.stdout.write(run.stdout)
     if run.returncode:
         raise Stop(f"zword: {run.stderr.strip()[-600:]}", 3)
@@ -559,7 +921,7 @@ def cmd_status(a):
 def main(argv=None):
     p = argparse.ArgumentParser(prog="pixel-rea", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("open"); s.add_argument("file"); s.set_defaults(run=cmd_open)
+    s = sub.add_parser("open"); s.add_argument("file"); s.add_argument("--again", action="store_true"); s.set_defaults(run=cmd_open)
     s = sub.add_parser("fill"); s.add_argument("file"); s.add_argument("--minutes", type=int, default=240); s.set_defaults(run=cmd_fill)
     s = sub.add_parser("show"); s.add_argument("file"); s.add_argument("function")
     s.add_argument("--both", action="store_true"); s.add_argument("--all", action="store_true")

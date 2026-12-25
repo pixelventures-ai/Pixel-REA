@@ -1,6 +1,8 @@
 """Fast checks of the rules in pixel_rea.py. No engine runs. Use: python3 -m unittest discover -s tests"""
 import base64
+import contextlib
 import importlib.util
+import io
 import json
 import struct
 import sys
@@ -41,12 +43,12 @@ class Identify(unittest.TestCase):
 
     def test_windows_families(self):
         for data, kind, native in (
-            (pe(), "pe", True), (pe(0x8664), "pe", True), (pe(clr=0x2000), "dotnet", False),
-            (pe(tail=b"MSVBVM60.DLL"), "vb6", True), (pe(tail=b"pbvm90.dll"), "powerbuilder", False),
-            (pe(tail=b"VFP9R.DLL"), "foxpro", False), (pe(sections=("UPX0", "UPX1")), "pe-packed", False),
-            (pe(sections=(".text", ".vmp0")), "pe-protected", False)):
+            (pe(), "pe", "native"), (pe(0x8664), "pe", "native"), (pe(clr=0x2000), "dotnet", "dotnet"),
+            (pe(tail=b"MSVBVM60.DLL"), "vb6", "native"), (pe(tail=b"pbvm90.dll"), "powerbuilder", None),
+            (pe(tail=b"VFP9R.DLL"), "foxpro", None), (pe(sections=("UPX0", "UPX1")), "pe-packed", None),
+            (pe(sections=(".text", ".vmp0")), "pe-protected", None)):
             got = self.kind(data)
-            self.assertEqual((got["kind"], got["native"]), (kind, native))
+            self.assertEqual((got["kind"], got["reader"]), (kind, native))
 
     def test_delphi_is_named_with_a_warning(self):
         got = self.kind(pe(tail=b"SOFTWARE\\Borland\\Delphi\\RTL"))
@@ -63,16 +65,20 @@ class Identify(unittest.TestCase):
 
     def test_archives(self):
         with tempfile.TemporaryDirectory() as folder:
-            for entry, kind in (("a/B.class", "java"), ("readme.txt", "archive")):
-                file = Path(folder) / (kind + ".zip")
+            for entry, kind, label in (("a/B.class", "java", "archive"), ("WEB-INF/classes/B.class", "java", "WAR"),
+                                       ("META-INF/application.xml", "archive", "ZIP"), ("readme.txt", "archive", "ZIP"),
+                                       ("vendor.jar", "archive", "JAR")):
+                file = Path(folder) / "sample.zip"
                 with zipfile.ZipFile(file, "w") as z:
                     z.writestr(entry, "x")
-                self.assertEqual(rea.identify(file)["kind"], kind)
+                got = rea.identify(file)
+                self.assertEqual(got["kind"], kind)
+                self.assertIn(label, got["label"] + " ".join(got["notes"]))
 
     def test_damaged_header_is_reported_not_a_crash(self):
         for data in (b"MZ" + b"\0" * 10, b"\x7fELF\x02\x01", b"MZ" + b"\0" * 58 + struct.pack("<I", 9999)):
             try:
-                self.assertFalse(self.kind(data)["native"])
+                self.assertIsNone(self.kind(data)["reader"])
             except rea.Stop as stop:
                 self.assertEqual(stop.code, 4)
 
@@ -84,6 +90,122 @@ class Gaps(unittest.TestCase):
         self.assertTrue(rea.gaps("complete", "__jump_indirect(x);"))
         self.assertTrue(rea.gaps("complete", "v = unknown_ebp_401076;"))
         self.assertTrue(rea.gaps("partial", "int f() { return 1; }"))
+
+
+CS = """namespace Shop;
+
+public class Desk : Form
+{
+\tpublic delegate void Done(object who);
+
+\t[Browsable(false)]
+\tpublic int Count { get; set; }
+
+\tprivate string[] names = new string[2]
+\t{
+\t\t"a (", "b"
+\t};
+
+\tpublic int Total => Count * 2;
+
+\tpublic Desk()
+\t\t: base()
+\t{
+\t\tif (Count > 0)
+\t\t{
+\t\t\tRun<int>("x");
+\t\t}
+\t}
+
+\tvoid IDisposable.Dispose()
+\t{
+\t}
+
+\tpublic class Inner
+\t{
+\t\tpublic abstract T Run<T>(string text);
+\t}
+}
+"""
+JAVA = """package shop;
+
+public class Desk {
+   private static final String[] NAMES = new String[]{"a", "b"};
+
+   @Override
+   public String toString() {
+      return "x";
+   }
+
+   private static int wide(
+      int a, char b
+   ) {
+      return a;
+   }
+
+   static enum Kind {
+      ONE("1"),
+      TWO("2");
+
+      private Kind(String s) {
+      }
+   }
+}
+"""
+
+
+class Outline(unittest.TestCase):
+    def parts(self, text):
+        lines = text.splitlines()
+        return {f"{owner}.{name}": (lines[first].strip(), lines[last].strip()) for owner, name, first, last in rea.outline(lines)}
+
+    def test_csharp(self):
+        got = self.parts(CS)
+        self.assertEqual(set(got), {"Desk.Count", "Desk.names", "Desk.Total", "Desk.Desk", "Desk.Dispose", "Desk.Inner.Run"})
+        self.assertEqual(got["Desk.Count"], ("[Browsable(false)]", "public int Count { get; set; }"))
+        self.assertEqual(got["Desk.names"][1], "};")
+        self.assertEqual(got["Desk.Desk"], ("public Desk()", "}"))
+
+    def test_java(self):
+        got = self.parts(JAVA)
+        self.assertEqual(set(got), {"Desk.NAMES", "Desk.toString", "Desk.wide", "Desk.Kind.ONE", "Desk.Kind.TWO", "Desk.Kind.Kind"})
+        self.assertEqual(got["Desk.toString"], ("@Override", "}"))
+        self.assertEqual(got["Desk.wide"], ("private static int wide(", "}"))
+
+
+class Managed(unittest.TestCase):
+    def test_missing_code_is_not_called_complete(self):
+        self.assertEqual(rea.managed_gaps("dotnet", "/*Error near IL_0001: Unknown opcode: 0x24*/;"), (1, 0))
+        self.assertEqual(rea.managed_gaps("dotnet", "//IL_0001: Unknown result type (might be due to invalid IL)"), (0, 1))
+        self.assertEqual(rea.managed_gaps("java", "// $VF: Couldn't be decompiled\n// $VF: Unable to simplify"), (1, 1))
+        self.assertIn("INCOMPLETE", rea.managed_state(1, 0))
+        self.assertEqual(rea.managed_state(0, 0), "complete")
+
+    def test_text_in_a_resource_file_leads_to_the_name_the_code_uses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code = Path(folder) / "code"
+            code.mkdir()
+            (Path(folder) / "case.json").write_text(json.dumps({"target": "x", "info": {"elf_base": 0, "reader": "dotnet"}}))
+            (code / "Shop.resx").write_text('<data name="LateMsg">\n  <value>Payment is late</value>\n</data>\n')
+            (code / "Desk.cs").write_text(CS.replace('"x"', '"Payment is late"'))
+            seen = io.StringIO()
+            with contextlib.redirect_stdout(seen):
+                rea.find_managed(rea.Case(folder), "Payment is late")
+            self.assertIn("by the name LateMsg", seen.getvalue())
+            self.assertIn("Desk.Desk", seen.getvalue())
+
+    def test_archives_inside_cannot_escape_the_case_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder) / "case"
+            (folder / "target").mkdir(parents=True)
+            with zipfile.ZipFile(folder / "target" / "app.war", "w") as z:
+                for name in ("../../evil.jar", "WEB-INF/lib/a.jar", "other/lib/a.jar"):
+                    z.writestr(name, name)
+            (folder / "case.json").write_text(json.dumps({"target": "app.war", "info": {"elf_base": 0}}))
+            found = rea.unpack_inner(rea.Case(folder))
+            self.assertEqual([f["file"] for f in found], ["evil.jar", "a.jar", "2-a.jar"])
+            self.assertEqual(len(list((folder / "inside").iterdir())), 3)
+            self.assertFalse((folder.parent / "evil.jar").exists())
 
 
 class Merge(unittest.TestCase):

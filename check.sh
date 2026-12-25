@@ -1,6 +1,6 @@
 #!/bin/bash
-# Proves Pixel-REA works on this Mac, in about a minute: the rules, both engines on a program
-# with known answers, and the block that keeps client files off the internet.
+# Proves Pixel-REA works on this Mac, in about a minute: the rules, every engine on a small program with known
+# answers (ordinary code, .NET and Java), and the lock that keeps client files off the internet.
 set -uo pipefail
 cd "$(dirname "$0")"
 TOOL="$PWD/skill/scripts/pixel_rea.py"
@@ -39,6 +39,28 @@ result $? "both engines answered for one function"
 [ "$(grep -cE 'engine: (zword|ghidra)' "$WORK/fee.txt")" = 2 ] && [ "$(grep -cE '2500|0x9c4' "$WORK/fee.txt")" -ge 2 ]
 result $? "both found the known minimum fee (2500)"
 
+path_of() { python3 -I -c 'import json,os,sys; print(json.load(open(os.path.expanduser("~/.pixel-rea/config.json")))[sys.argv[1]]["path"])' "$1"; }
+DOTNET="$(path_of dotnet)"; REFS="$(path_of netfx)"; JAVA_BIN="$(path_of java)/bin"
+csc() { DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET" "$(ls "$(dirname "$DOTNET")"/sdk/*/Roslyn/bincore/csc.dll | tail -1)" -nologo -noconfig -nostdlib+ -target:library \
+  -r:"$REFS/mscorlib.dll" -r:"$REFS/System.dll" -r:"$REFS/System.Drawing.dll" -r:"$REFS/System.Windows.Forms.dll" "$@"; }
+mkdir -p "$WORK/net" "$WORK/java"
+{ csc -out:"$WORK/net/Billing.dll" tests/Orders.cs && "$JAVA_BIN/javac" --release 8 -nowarn -d "$WORK/java/classes" tests/Orders.java &&
+  "$JAVA_BIN/jar" cf "$WORK/java/billing.jar" -C "$WORK/java/classes" .; } >"$WORK/build.txt" 2>&1
+result $? ".NET and Java test programs built"
+managed() { # managed LABEL FILE FEE_METHOD REFUSE_METHOD RAW_MARK
+  "$TOOL" open "$2" >"$WORK/$1-open.txt" 2>&1 && has "not recovered: +0$" "$WORK/$1-open.txt" && has "as a guess: +0$" "$WORK/$1-open.txt"
+  result $? "$1: whole program recovered, nothing missing or guessed"
+  "$TOOL" find "$2" "Days late cannot be negative" >"$WORK/$1-find.txt" 2>&1 && has "$4" "$WORK/$1-find.txt"
+  result $? "$1: a text on screen leads to the method that uses it"
+  "$TOOL" show "$2" "$3" --both >"$WORK/$1-show.txt" 2>&1 && [ "$(grep -c 2500 "$WORK/$1-show.txt")" -ge 2 ] && has "$5" "$WORK/$1-show.txt"
+  result $? "$1: source and raw instructions agree on the known minimum fee"
+}
+managed .NET "$WORK/net/Billing.dll" LateFees.FeeCents "LateFees.Refuse" "ldc.i4"
+managed Java "$WORK/java/billing.jar" Orders.feeCents "Orders.refuse" "sipush"
+{ csc -out:"$WORK/net/Again.dll" "$PIXEL_REA_CASES"/Billing.dll-*/code/Shop/Billing/LateFees.cs &&
+  "$JAVA_BIN/javac" --release 8 -nowarn -d "$WORK/java/again" "$PIXEL_REA_CASES"/billing.jar-*/code/shop/billing/Orders.java; } >"$WORK/again.txt" 2>&1
+result $? "the recovered .NET and Java source compiles again"
+
 python3 -I - "$TOOL" "$WORK" >"$WORK/lock.txt" 2>&1 <<'PY'
 import importlib.util, os, pathlib, subprocess, sys
 sys.dont_write_bytecode = True
@@ -58,8 +80,8 @@ checks = {
 for name, good in checks.items(): print("ok " if good else "NOT OK", name)
 sys.exit(not all(checks.values()))
 PY
-result $? "both engines are locked in: no internet, no writing outside the case, no reading keys"
+result $? "every engine is locked in: no internet, no writing outside the case, no reading keys"
 
 if [ "$BAD" = 0 ]; then echo; echo "ALL PASSED. Pixel-REA is ready on this Mac."; else
-  echo; echo "SOMETHING FAILED. Details:"; tail -n 6 "$WORK"/*.txt; fi
+  echo; echo "SOMETHING FAILED. Details:"; for f in "$WORK"/*.txt; do echo "== $(basename "$f")"; tail -n 6 "$f" | cut -c1-600; done; fi
 exit "$BAD"

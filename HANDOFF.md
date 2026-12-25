@@ -5,9 +5,14 @@
 ## What works
 
 - `install.sh` sets up an Apple silicon Mac from nothing. Rehearsed in an empty home folder in 50 seconds, including the
-  Ghidra download and building its Mac decompiler. Java, Node, Homebrew and Apple's tools were already there, so installing
-  those was **not** rehearsed.
-- `check.sh` passes all ten checks on the MacBook. It has not run on the Mac Studio yet.
+  Ghidra download and building its Mac decompiler. Java, Node, .NET, Homebrew and Apple's tools were already there, so
+  installing those was **not** rehearsed.
+- `check.sh` passes all 18 checks on the MacBook. It has not run on the Mac Studio yet.
+- **.NET (ILSpy) and Java (Vineflower)**, added the same day: `open`, `find`, `show`, `status`. Tested on NUnit and log4net
+  (2006 to 2010), log4j, commons-codec, a Struts 2 web application, an EAR and a single class.
+- **Antigravity** uses the same skill through `~/.gemini/config/skills/pixel-rea`. Tested with `agy` 1.6.3: from a plain
+  question it found the skill by itself, followed the call into a second DLL and answered correctly. Not tried in the app
+  window, which reads the same folder.
 - `pixel-rea open / fill / find / show / ask / status`, tested on a 2010 32-bit Windows program, a Mac program and a Linux library.
 - A stopped `fill` leaves no Ghidra behind and continues when run again.
 - Cold start: a fresh Claude given only this repository and "go look at the repo" set itself up and correctly answered a
@@ -19,7 +24,9 @@
 
 | Gap | What to do when it matters |
 |---|---|
-| .NET and Java are recognised, not read | Install ILSpy or Vineflower for that job; add it to the tool if it comes up twice |
+| Scrambled .NET or Java is noticed, not unscrambled | Go by texts and calls. Purpose-made cleaners exist; research one for that scrambler |
+| C++/CLI files: only the .NET part is read | REA with Ghidra reads the rest, without the lock |
+| .NET 5 and later in one single file | ILSpy can unpack it (`--dump-package`); add it when a client has one |
 | Visual Basic, PowerBuilder, FoxPro | No good route yet. Research it for the client's exact version |
 | No Delphi program tested | Compare both engines on the first one |
 | `ask callers`, `xrefs` and `find-string` are zword alone, and can name the wrong function on 32-bit Windows | Use `find`, which reads the merged code |
@@ -29,10 +36,10 @@
 
 - 2026-12-24, Ahmed: private tool, used only by him for consulting, not a product. Its own private repo in the Pixel
   Ventures organisation. A small tool over unchanged engines, not a fork of REA.
-- Engines are pinned (zword 0.2.4, REA 6.8.0, Ghidra 12.1.4). To move one: change it at the top of `install.sh` (for REA
+- Engines are pinned (zword 0.2.4, REA 6.8.0, Ghidra 12.1.4, ILSpy 11.3.0, Vineflower 1.12.0). To move one: change it at the top of `install.sh` (for REA
   also `engines/rea`, then `npm install --package-lock-only --ignore-scripts` there), run `install.sh` and `check.sh`, push.
 
 ## Next
 
-1. On the other Mac: clone, `./install.sh`, `./check.sh`.
+1. On the other Mac: clone (or `git pull`), `./install.sh`, `./check.sh`.
 2. A first real program. Its gaps decide what gets built next, not this list.

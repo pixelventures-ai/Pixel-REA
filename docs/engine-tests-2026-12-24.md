@@ -36,7 +36,7 @@ This is the closest test to a client's software.
 - **Delphi.** A zword pull request ([#170](https://github.com/sai2fast/zword/pull/170), open) reports 2 to 3 percent of
   calls right in zword 0.2.4 against about 88 percent in Ghidra 12.1.4.
 - A zword bug ([#167](https://github.com/sai2fast/zword/issues/167), open): half a result dropped while still marked complete.
-- Very large programs, 16-bit programs, Visual Basic, .NET and Java.
+- Very large programs, 16-bit programs and Visual Basic. For .NET and Java see [the other test file](engine-tests-dotnet-java-2026-12-24.md).
 
 ## Why it is built this way
 
