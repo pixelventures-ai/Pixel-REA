@@ -40,14 +40,24 @@ export function readNative(P: Program): Map<Proc, string[]> {
   return r;
 }
 
+/** The name of a part comes from the program being read, so it is not trusted as a file name: letters, digits, - and _ only, and never the same twice. */
+export function fileFor(name: string, index: number, ext: string, used: Set<string>): string {
+  const base = name.replace(/[^\p{L}\p{N}_-]/gu, '_').slice(0, 80) || `Object${index}`;
+  let f = `${base}.${ext}`;
+  for (let n = 2; used.has(f.toLowerCase()); n++) f = `${base}_${n}.${ext}`;
+  used.add(f.toLowerCase());
+  return f;
+}
+
 export function writeAll(src: string, out: string): Program {
   const P = new Program(new Uint8Array(readFileSync(src)));
   mkdirSync(out, { recursive: true });
+  const used = new Set<string>();
   const text = P.p.isPCode ? readPcode(P) : readNative(P);
   for (const o of P.objs) {
     const list = [...text].filter(([q]) => q.obj === o.o.index).sort((a, b) => a[0].order - b[0].order);
     const ext = { Form: 'frm', MDIForm: 'frm', Module: 'bas', Class: 'cls', UserControl: 'ctl', PropertyPage: 'pag', UserDocument: 'dob', Designer: 'dsr' }[o.o.kind];
-    writeFileSync(join(out, `${o.o.name}.${ext}`), [(o.form?.frm ?? '').replace(/\r\n/g, '\n').replace(/Attribute VB_Name = .*\n?/, ''), `Attribute VB_Name = "${o.o.name}"`, '', ...[...o.vars.values()].map(v => `Public ${v.n} As ${v.cls ?? v.t}`), '', ...list.flatMap(([, t]) => [...t, ''])].join('\n'));
+    writeFileSync(join(out, fileFor(o.o.name, o.o.index, ext, used)), [(o.form?.frm ?? '').replace(/\r\n/g, '\n').replace(/Attribute VB_Name = .*\n?/, ''), `Attribute VB_Name = "${o.o.name}"`, '', ...[...o.vars.values()].map(v => `Public ${v.n} As ${v.cls ?? v.t}`), '', ...list.flatMap(([, t]) => [...t, ''])].join('\n'));
   }
   return P;
 }

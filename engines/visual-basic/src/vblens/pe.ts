@@ -190,13 +190,16 @@ export class Image {
     const dir = this.dataDirs[1];
     if (!dir || !dir.rva) return;
     let d = this.rvaToVa(dir.rva);
-    for (let n = 0; n < 512; n++, d += 20) {
+    const read = new Set<number>(); // a list of imports is read once, and no program has this many
+    for (let n = 0; n < 512 && this.imports.length < 65536; n++, d += 20) {
       const oft = this.u32(d), nameRva = this.u32(d + 12), ft = this.u32(d + 16);
       if (!nameRva && !ft) break;
       const dll = this.cstr(this.rvaToVa(nameRva), 256);
       let thunk = this.rvaToVa(oft || ft);
       let iat = this.rvaToVa(ft);
-      for (let k = 0; k < 65536; k++, thunk += 4, iat += 4) {
+      if (read.has(iat)) continue;
+      read.add(iat);
+      for (let k = 0; k < 65536 && this.imports.length < 65536; k++, thunk += 4, iat += 4) {
         const v = this.u32(thunk);
         if (!v) break;
         let entry: ImportEntry;

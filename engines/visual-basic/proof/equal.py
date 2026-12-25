@@ -20,7 +20,7 @@ class Side:
     def __init__(s,g,rec): s.g=g; s.rec=rec; s.pred={}; s.fn=getattr(g,'fn',set())
 class Eq:
     def __init__(s,src,rec,notes,decl):
-        s.A,s.B=src,rec; s.notes=notes; s.decl=decl; s.phi={}; s.bind={}; s.back={}; s.fields={}; s.inc={}; s.n=0; s.assume=set()
+        s.A,s.B=src,rec; rec.whole={m.group(1).lower() for l in rec.L for m in re.finditer(r'(?i)\b(var_[0-9a-f]+)\.f_',l)}; s.notes=notes; s.decl=decl; s.phi={}; s.bind={}; s.back={}; s.fields={}; s.inc={}; s.n=0; s.assume=set()
         s.until=time.process_time()+LIMIT; s.joinA=joins(src); s.joinB=joins(rec)
     def note(s,x): s.notes[x]=s.notes.get(x,0)+1
     # ---- values ------------------------------------------------------------------------------------------
@@ -31,7 +31,7 @@ class Eq:
         """the name of a variable or of a field of a record variable, or None"""
         if e[0]=='id':
             n=e[1]
-            if rec: return n if UNK.match(n) or n==s.B.name or n in s.B.vars or n in s.B.loc else None
+            if rec: return n if UNK.match(n) or n==s.B.name or n in s.B.vars or n in s.B.loc or n[0]=='@' else None
             return n if n in s.A.loc or n in s.A.vars or n[0]=='@' else None
         if e[0]=='mem':
             b=s.key(e[1],rec,env)
@@ -70,6 +70,7 @@ class Eq:
             f=e[1]; a=e[2]
             if f[0]=='id' and s.key(f,rec,env) is None:
                 n=f[1]
+                if n in('varptr','objptr') and len(a)==1 and s.key(a[0],rec,env): return ('call',('nm',n),(('ref',s.key(a[0],rec,env)),))
                 if n in PURE and n not in s.A.fn: return ('call',('nm',n),tuple(s.ev(x,rec,env,st) for x in a))
                 return s.act(e,rec,env,st)
             if f[0]=='mem' and f[1][0]=='id' and f[1][1] in s.A.mods and f[2] in s.A.fn: return s.act(('call',('id',f[2]),a),rec,env,st)
@@ -153,6 +154,11 @@ class Eq:
         while b[0]=='conv' and not (a[0]=='conv'): b=b[2]
         if a[0]=='conv' and b[0]=='conv': return s.eq(a[2],b[2],d+1)
         k,m=a[0],b[0]
+        if k=='not' and m=='bin' and b[1]=='=' and b[3]==('n',0): return s.eq(a[1],b[2],d+1)
+        if m=='not' and k=='bin' and a[1]=='=' and a[3]==('n',0): return s.eq(a[2],b[1],d+1)
+        if m=='bin' and b[1]=='<>' and b[3]==('n',0) and not(k=='bin' and a[1] in CMP): return s.eq(a,b[2],d+1)
+        if k=='bin' and a[1]=='<>' and a[3]==('n',0) and not(m=='bin' and b[1] in CMP): return s.eq(a[2],b,d+1)
+        if k=='bin' and a[1]=='=' and a[3]==('n',-1) and not(m=='bin' and b[1] in CMP): return s.eq(a[2],b,d+1)
         if k=='phi' or m=='phi': return s.joined(a,b,d)
         if k=='part' and m=='out' and a[1]==b: return s.part(a,b)
         if k=='in' or m=='in':
@@ -166,15 +172,12 @@ class Eq:
             if m=='in' and k=='n' and a[1]==0: s.note('zero'); return False
             return False
         if k=='n' and m=='n': return close(a[1],b[1])
+        if k=='not' and m!='not' and not(m=='bin' and b[1]=='=') : 
+            if a[1][0]=='not': return s.eq(a[1][1],b,d+1)
         if k=='nul': return m=='nul' or b in(('s',''),('n',0))
         if m=='nul': return a in(('s',''),('n',0),('nm','nothing'))
         if k=='call' and a[1] in(('nm','len'),('nm','lenb')) and m=='n' and b[1]>0: s.note('size of a record as a number'); return True
         if k=='call' and m=='call' and a[1]==b[1] and a[1][1] in('strcomp','instr','instrrev') and len(a[2])==len(b[2])+1 and a[2][-1]==('n',0): a=('call',a[1],a[2][:-1])
-        if k=='not' and m=='bin' and b[1]=='=' and b[3]==('n',0): return s.eq(a[1],b[2],d+1)
-        if m=='not' and k=='bin' and a[1]=='=' and a[3]==('n',0): return s.eq(a[2],b[1],d+1)
-        if m=='bin' and b[1]=='<>' and b[3]==('n',0) and not(k=='bin' and a[1] in CMP): return s.eq(a,b[2],d+1)
-        if k=='bin' and a[1]=='<>' and a[3]==('n',0) and not(m=='bin' and b[1] in CMP): return s.eq(a[2],b,d+1)
-        if k=='bin' and a[1]=='=' and a[3]==('n',-1) and not(m=='bin' and b[1] in CMP): return s.eq(a[2],b,d+1)
         if k==m:
             if k=='bin':
                 if a[1]==b[1] and s.eq2(((a[2],b[2]),(a[3],b[3])),d): return True
@@ -193,6 +196,7 @@ class Eq:
             if k=='get':
                 x,y=(a[4] if len(a)>4 else ()),(b[4] if len(b)>4 else ())
                 if a[3]==b[3] and (a[2]==b[2] or re.match(r'^(member|dispid)_',b[2])) and s.eq(a[1],b[1],d+1) and s.args(x,y,d): return True
+            if k=='part' and a[1]==b[1] and s.outs.get(a[1]) and s.part(a,b): return True
             if k=='part': return a[2]==b[2] and s.eq(a[1],b[1],d+1) or s.fieldname(a[1],b[1],a[2],b[2],d)
             if k=='call': return s.eq(a[1],b[1],d+1) and s.args(a[2],b[2],d)
             if k=='ix': return a[3]==b[3] and len(a[2])==len(b[2]) and s.eq2([(a[1],b[1])]+list(zip(a[2],b[2])),d)
@@ -201,6 +205,7 @@ class Eq:
             if k=='s': return a[1]==b[1]
             if k=='typeof': return s.eq(a[1],b[1],d+1)
             if k in('out','loop'): return a==b
+            if k=='ref': return s.pair(a[1],b[1])
             if k=='later': return a[1]==b[1] and s.eq(a[2],b[2],d+1)
             if k=='left':
                 left=list(b[1])
@@ -259,7 +264,11 @@ class Eq:
         return False
     def part(s,a,b):
         """a field of a record that a call filled in: the recovered text shows it as a variable next to the record"""
-        r=a[1]
+        r=a[1]; base=s.outs.get(r)
+        for ku,kv in s.recpairs:
+            if kv==base and a[2] in s.A.recs[ku][1]:
+                off=s.A.recs[ku][1][a[2]]; at=s.place(kv,off)
+                return b==r if off==0 and b[0]=='out' else b==('in',at) or b==('part',r,f'f_{off:x}')
         if r==b: return s.fields.setdefault((s.outs.get(r),''),a[2])==a[2]
         m=re.match(r'^var_([0-9a-f]+)$',b[1])
         if not m or r[0]!='out': return False
@@ -276,14 +285,16 @@ class Eq:
         else: p=a[1] if a[0]=='phi' else b[1]
         h=(a,b)
         if h in s.assume: return True
+        z=(h,len(s.bind))
+        if z in s.no: return False
         s.assume.add(h); o=s.save()
         for ea,eb in s.inc.get(p,()):
-            if not s.eq(subst(a,p,ea),subst(b,p,eb),d+1): s.load(o); s.assume.discard(h); return False
+            if not s.eq(subst(a,p,ea),subst(b,p,eb),d+1): s.load(o); s.assume.discard(h); s.no.add(z); return False
         return True
     # ---- run both --------------------------------------------------------------------------------------------------
     def run(s):
-        for r in range(60):
-            s.inc={}; s.outs={}; s.order={}; s.dirty=False; s.obl=[]; s.bind,s.back,s.fields={},{},{}; s.assume=set(); s.notes.clear()
+        for r in range(90):
+            s.inc={}; s.outs={}; s.order={}; s.dirty=False; s.obl=[]; s.bind,s.back,s.fields={},{},{}; s.assume=set(); s.no=set(); s.recpairs=[]; s.notes.clear()
             s.walk()
             if not s.dirty: break
         else: raise Slow()
@@ -302,6 +313,16 @@ class Eq:
                 i=s.quiet(A,i,ea,sa,False); j=s.quiet(B,j,eb,sb,True)
                 s.match(sa,sb,ea,eb)
                 (a,ao),(b,bo)=A.n[i],B.n[j]
+                if sa['q'] and b[0]=='if' or sb['q'] and a[0]=='if':
+                    # the side that is behind may pass a test whose answer is already known
+                    if sa['q']:
+                        pk=s.peek(sb); w=s.ev(norm(b[1],B.env),True,eb,pk)
+                        if w[0]=='n': j=bo[0 if w[1] else 1]; continue
+                        if pk['q'] and sb.get('cond',(None,))[0]!=j: sb['cond']=(j,s.ev(norm(b[1],B.env),True,eb,sb)); continue
+                    else:
+                        pk=s.peek(sa); w=s.ev(norm(a[1],A.env),False,ea,pk)
+                        if w[0]=='n': i=ao[0 if w[1] else 1]; continue
+                        if pk['q'] and sa.get('cond',(None,))[0]!=i: sa['cond']=(i,s.ev(norm(a[1],A.env),False,ea,sa)); continue
                 if sa['q'] or sb['q']:
                     now=(i,j,len(sa['q']),len(sb['q']))
                     if now==last: raise Bad(f"source does {tell(sa['q'][0][1])}, recovered does not" if sa['q'] else f"recovered does {tell(sb['q'][0][1])}, source does not")
@@ -314,6 +335,7 @@ class Eq:
                         else: sa['at']=i
                     continue
                 p=(i,j)
+                if handled!=p: handled=None
                 if (i in s.joinA or j in s.joinB) and handled!=p:
                     if p in seen:
                         x,y=seen[p]; s.widen(p,x,ea,0); s.widen(p,y,eb,1); s.inc[p].append((dict(ea),dict(eb))); break
@@ -334,10 +356,14 @@ class Eq:
                 if a[0]=='nop': i=ao[0]; continue
                 if b[0]=='nop': j=bo[0]; continue
                 if a[0]=='if':
-                    x=s.ev(norm(a[1],A.env),False,ea,sa)
+                    x=sa['cond'][1] if sa.get('cond',(None,))[0]==i else s.ev(norm(a[1],A.env),False,ea,sa)
+                    if sa['q'] and b[0]!='if': sa['cond']=(i,x); continue
+                    sa['cond']=(None,)
                     if x[0]=='n' and not sa['q']: i=ao[0 if x[1] else 1]; continue
                 if b[0]=='if':
-                    y=s.ev(norm(b[1],B.env),True,eb,sb)
+                    y=sb['cond'][1] if sb.get('cond',(None,))[0]==j else s.ev(norm(b[1],B.env),True,eb,sb)
+                    if sb['q'] and a[0]!='if': sb['cond']=(j,y); continue
+                    sb['cond']=(None,)
                     if y[0]=='n' and not sb['q']: j=bo[0 if y[1] else 1]; continue
                 if a[0]!=b[0]: raise Bad(f'source has {tell(a)}, recovered has {tell(b)}')
                 k=a[0]
@@ -347,10 +373,20 @@ class Eq:
                     break
                 if k=='if':
                     s.match(sa,sb,ea,eb)
-                    z=s.ev(norm(('not',a[1]),A.env),False,ea,s.peek(sa)); t=(a,b)
-                    if s.kind(x,y): s.obl.append((x,y,lambda t=t:f'condition: source {tell(t[0])}  recovered {tell(t[1])}')); w=0
-                    elif s.kind(z,y): s.obl.append((z,y,lambda t=t:f'condition: source {tell(t[0])}  recovered {tell(t[1])}')); w=1
-                    else: raise Bad(f'condition: source {tell(a)}  recovered {tell(b)}')
+                    z=opposite(x); t=(a,b)
+                    lx,lz=s.like(x,y),s.like(z,y)
+                    if lx and lx>=lz: s.obl.append((x,y,lambda t=t:f'condition: source {tell(t[0])}  recovered {tell(t[1])}')); w=0
+                    elif lz: s.obl.append((z,y,lambda t=t:f'condition: source {tell(t[0])}  recovered {tell(t[1])}')); w=1
+                    else:
+                        c=norm(a[1],A.env); q=c[1] if c[0]=='not' else c
+                        if not(q[0]=='bin' and q[1] in('and','or')): raise Bad(f'condition: source {tell(a)}  recovered {tell(b)}')
+                        l,r=q[2],q[3]; vl,vr=s.ev(l,False,ea,s.peek(sa)),s.ev(r,False,ea,s.peek(sa))
+                        fits=lambda v:s.kind(v,y) or s.kind(opposite(v),y)
+                        if not fits(vl) and fits(vr): l,r=r,l
+                        yes,no=(ao[1],ao[0]) if c[0]=='not' else (ao[0],ao[1])
+                        n=len(A.n); A.n.append([('if',r),[yes,no]])
+                        A.n[i]=[('if',l),[yes,n] if q[1]=='or' else [n,no]]
+                        s.joinA=joins(A); s.dirty=True; s.phi={}; return
                     work.append((ao[1],bo[1-w],dict(ea),dict(eb),copy(sa),copy(sb))); i=ao[0]; j=bo[w]; continue
                 if k in('for','each'):
                     for q in range(1,5 if k=='for' else 3):
@@ -381,8 +417,7 @@ class Eq:
     def peek(s,st): x=copy(st); x['q']=[]; return x
     def kind(s,x,y):
         """could these two conditions be the same one? the values are settled when all ways are known"""
-        o=s.save(); keep=set(s.assume); inc=s.inc
-        r=s.like(x,y); s.load(o); s.assume=keep; return r
+        return s.like(x,y)==2
     def like(s,x,y):
         def c(v):
             while v[0]=='conv': v=v[2]
@@ -392,9 +427,9 @@ class Eq:
             if v[0]=='bin' and v[1]=='=' and v[3]==('n',-1): return c(v[2])
             return (v[1],) if v[0]=='bin' and v[1] in CMP else ('v',)
         a,b=c(x),c(y)
-        if a==b: return True
-        if a[-1] in CMP and b[-1] in CMP and len(a)==len(b): return SWAP.get(a[-1],a[-1])==b[-1] or {a[-1],b[-1]} in({'<','<='},{'>','>='}) or {SWAP.get(a[-1],''),b[-1]} in({'<','<='},{'>','>='})
-        return False
+        if a==b: return 2
+        if a[-1] in CMP and b[-1] in CMP and len(a)==len(b): return 2 if SWAP.get(a[-1],a[-1])==b[-1] and a[-1]==b[-1] else 1 if SWAP.get(a[-1],a[-1])==b[-1] or {a[-1],b[-1]} in({'<','<='},{'>','>='}) or {SWAP.get(a[-1],''),b[-1]} in({'<','<='},{'>','>='}) else 0
+        return 0
     def widen(s,p,old,new,side):
         f=s.phi[p][side]
         for q in set(old)|set(new):
@@ -419,23 +454,23 @@ class Eq:
         while sa['q'] and sb['q']:
             (x,ex,_),(y,ey,_)=sa['q'].pop(0),sb['q'].pop(0)
             t=(ex,ey); why=lambda t=t:f'source: {tell(t[0])}  recovered: {tell(t[1])}'
-            s.same(x,y,why)
+            s.ea,s.eb=ea,eb; s.same(x,y,why,ex,ey)
             n=sa['no']-1-len(sa['q'])
             s.after(x,y,ex,ey,ea,eb,n)
         if sa['q'] or sb['q']:
             # one side has gone ahead: it waits
             return
-    def same(s,x,y,why):
+    def same(s,x,y,why,ex=None,ey=None):
         if x[0]!=y[0]: raise Bad(why())
         k=x[0]
         if k=='f':
             if not (x[1]==y[1] or y[1] in s.B.alias.get(x[1],()) or re.match(r'^(event\d+|ordinal_|function_|raiseevent)',y[1])): raise Bad(why())
-            s.obs(x[2],y[2],why)
+            s.obs(x[2],y[2],why,ex,ey)
         elif k=='m':
             if x[2]!=y[2] and not re.match(r'^(member|dispid)_',y[2]): raise Bad(why())
             v=y[3]
-            if x[2] in('line','pset','circle','print') and len(v)==len(x[3])+1: v=v[1:]
-            s.obl.append((x[1],y[1],why)); s.obs(x[3],v,why)
+            if x[2] in('line','pset','circle','print') and len(v)>len(x[3]): v=v[1:]
+            s.obl.append((x[1],y[1],why)); s.obs(x[3],v,why,ex,ey)
         elif k=='new':
             if x[1]!=y[1]: raise Bad(why())
         elif k=='prop':
@@ -457,8 +492,32 @@ class Eq:
             if len(x[2])!=len(y[2]): raise Bad(why())
             s.obl.append((x[1],y[1],why)); s.obs([q for q in x[2] if q[0]!='sep'],[q for q in y[2] if q[0]!='sep'],why)
         else: s.obs(x[1:],y[1:],why)
-    def obs(s,a,b,why):
+    def record(s,u,v,why):
+        """is this argument a whole record on both sides? then compare what has been put into it"""
+        u,v=strip(norm(u,s.A.env)),strip(norm(v,s.B.env))
+        if u[0]=='call' and v[0]=='call' and u[1]==v[1]==('id','varptr') and u[2] and v[2]: u,v=strip(u[2][0]),strip(v[2][0])
+        ku=s.key(u,False,s.ea)
+        if ku in s.ea and s.ea[ku][0]=='ref': ku=s.ea[ku][1]
+        if ku not in s.A.recs: return False
+        kv=s.key(v,True,s.eb)
+        if not kv: return False
+        if not s.pair(ku,kv): raise Bad(why())
+        s.recpairs.append((ku,kv))
+        for z,val in list(s.ea.items()):
+            if z.startswith(ku+'.') and z[len(ku)+1:] in s.A.recs[ku][1]:
+                at=s.place(kv,s.A.recs[ku][1][z[len(ku)+1:]])
+                if at is not None: s.obl.append((val,s.eb.get(at,('in',at)),why))
+        return True
+    def place(s,base,off):
+        m=re.match(r'^var_([0-9a-f]+)$',base)
+        if base in s.B.whole: return f'{base}.f_{off:x}'
+        return f'var_{int(m.group(1),16)-off:x}' if m and int(m.group(1),16)>off else None
+    def obs(s,a,b,why,ex=None,ey=None):
         a,b=list(a),list(b)
+        if ex is not None:
+            ca,cb=callargs(ex),callargs(ey)
+            for q,(u,v) in enumerate(zip(ca,cb)):
+                if q<len(a) and q<len(b) and s.record(u,v,why): a[q]=b[q]=('n',0)
         while a and a[-1]==('miss',): a.pop()
         while b and b[-1]==('miss',): b.pop()
         if len(a)>len(b) or any(y[0] not in('miss','n','s','nul','nm') for y in b[len(a):]): raise Bad(why())
@@ -473,8 +532,11 @@ class Eq:
         ca,cb=callargs(ex),callargs(ey)
         val=s.decl.get(x[1]) if x[0]=='f' else None
         for q,(u,v) in enumerate(zip(ca,cb)):
-            if val and q<len(val) and val[q]: continue
-            u,v=strip(norm(u,s.A.env)),strip(norm(v,s.B.env)); ku,kv=s.key(u,False,ea),s.key(v,True,eb)
+            u,v=strip(norm(u,s.A.env)),strip(norm(v,s.B.env))
+            if u[0]=='call' and v[0]=='call' and u[1]==v[1]==('id','varptr') and u[2] and v[2]: u,v=strip(u[2][0]),strip(v[2][0])
+            elif val and q<len(val) and val[q]: continue
+            ku,kv=s.key(u,False,ea),s.key(v,True,eb)
+            if ku in ea and ea[ku][0]=='ref': ku=ea[ku][1]
             if not ku or not kv: continue
             if x[0]!='f' and x[0]!='stmt' and not x[2].startswith('get'): continue
             if x[0]=='stmt' and not x[1].startswith(('get','line input','input')): continue
@@ -487,7 +549,7 @@ class Eq:
                 # the record's other fields follow it: whatever stood there may be new
                 for z in list(eb):
                     w=re.match(r'^var_([0-9a-f]+)$',z)
-                    if w and 0<int(m.group(1),16)-int(w.group(1),16)<=s.A.recs[ku] : del eb[z]
+                    if w and 0<int(m.group(1),16)-int(w.group(1),16)<s.A.recs[ku][0] : del eb[z]
         if x[0]=='f' and x[1] in s.A.fn or x[0]=='m':
             for env,rec in((ea,False),(eb,True)):
                 for z in list(env):
@@ -505,6 +567,10 @@ class Eq:
         wb={k:v for k,v in eb.items() if s.shared(True,k) and k!=s.B.name and v!=('in',k)}
         s.obl.append((('left',tuple(sorted(wa.items(),key=repr))),('left',tuple(sorted(wb.items(),key=repr))),'the shared variables it writes are different')) if wa or wb else None
 
+def opposite(x):
+    if x[0]=='not': return x[1]
+    if x[0]=='bin' and x[1] in NEG: return ('bin',NEG[x[1]])+x[2:]
+    return ('not',x)
 def copy(st): x=dict(st); x['q']=list(st['q']); return x
 def strip(e):
     while e[0]=='conv': e=e[2]

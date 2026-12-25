@@ -406,12 +406,28 @@ def world(parts):
                     q=re.match(r'(?i)\s*(?:(\d+)\s+to\s+)?(\d+)\s*$',z); c*=(int(q.group(2))-int(q.group(1) or 0)+1) if q else 256
             s+=u*c
         return (s+3)//4*4
+    def fields(t,pre='',at=0,d=0):
+        """every simple field of a record: its path and where it stands"""
+        r={}
+        for l in types.get(t,()) if d<6 else ():
+            m=re.match(r'(?i)^\s*(\w+)\s*(?:\(([^)]*)\))?\s+as\s+(?:string\s*\*\s*(\S+)|(\w+))',l)
+            if not m: continue
+            u=(m.group(4) or '').lower(); n=pre+m.group(1).lower(); w=(2*int(m.group(3)) if m.group(3) and m.group(3).isdigit() else 4) if m.group(3) else size(u); al=2 if m.group(3) else 1 if u=='byte' else 2 if u in('integer','boolean') else 4
+            at=(at+al-1)//al*al; r[n]=at
+            if u in types and not m.group(2): r.update(fields(u,n+'.',at,d+1))
+            c=1
+            if m.group(2):
+                for z in m.group(2).split(','):
+                    q=re.match(r'(?i)\s*(?:(\d+)\s+to\s+)?(\d+)\s*$',z); c*=(int(q.group(2))-int(q.group(1) or 0)+1) if q else 256
+            at+=w*c
+        return r
+    size.fields=fields
     return types,shared,byval,size
 def records(x,types,size,decl):
     r={}
     for l in x[3]+[x[2]]+decl:
         for m in re.finditer(r'(?i)(\w+)\s*(?:\([^)]*\))?\s+as\s+(?:new\s+)?(\w+)',l):
-            if m.group(2).lower() in types: r[m.group(1).lower()]=size(m.group(2).lower())
+            if m.group(2).lower() in types: r[m.group(1).lower()]=(size(m.group(2).lower()),size.fields(m.group(2).lower()))
     return r
 def ren(l,names): return re.sub(r'\b\w+_routine\d+\b',lambda m:names.get(m.group(0).lower(),m.group(0)),l)
 def raw(t,head):

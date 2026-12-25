@@ -15,11 +15,12 @@ import { RTC } from './rtc.ts';
 import { CONV, Reader, WIDTH, classDisp, cmpMode } from './reader.ts';
 import { ARGS, CDECL, R32, Tracer } from './flow.ts';
 import type { Flow, NB } from './flow.ts';
+import { simple } from './finish.ts';
 import type { Lifted } from './pcode.ts';
 import { printed } from './pcode.ts';
 
 /** What is known about a loaded pointer: `ptr` = it was read from the start of this object, so it may be the object's table; `pv` = it is the data pointer of this array. */
-interface Fact { ptr?: E; pv?: E }
+interface Fact { ptr?: E; pv?: E; sure?: boolean }
 type X = E | { k: 'sp'; x: number; t?: Ty } | { k: 'imp'; n: string; t?: Ty } | { k: 'fsw'; a?: E; b?: E; t?: Ty } | { k: 'b1'; c: E; t?: Ty } | { k: 'hr'; t?: Ty };
 const REGS = ['eax', 'ecx', 'edx', 'ebx', 'esi', 'edi'];
 type Fl = { k: 'cmp'; a: E; b: E } | { k: 'test'; a: E; b: E } | { k: 'res'; e: E } | { k: 'neg'; e: E } | { k: 'fp'; a: E; b: E; mask: number } | { k: 'none' } | { k: 'hr' };
@@ -28,18 +29,18 @@ const VOP: Record<string, string> = { Add: '+', Sub: '-', Mul: '*', Div: '/', Id
 
 // ---- all routines of a native program -----------------------------------------------------------
 
-export interface World { args: Map<number, number>; decl: Map<string, number>; starts: number[]; flows: Map<Proc, Flow>; fnRet: Map<number, Ty>; hidden: Map<number, boolean>; result: Map<number, number> }
+export interface World { args: Map<number, number>; decl: Map<string, number>; starts: number[]; flows: Map<Proc, Flow>; fnRet: Map<number, Ty>; hidden: Map<number, boolean>; byref: Map<number, Set<number>>; maybe: Map<number, boolean>; sizes: Map<string, number>; result: Map<number, number> }
 const worlds = new WeakMap<Program, World>();
 
 export function routinesOf(P: Program): Map<Proc, Flow> {
   const { img, p } = P, lo = p.codeStart, hi = p.codeEnd;
-  const w: World = { args: new Map(), decl: new Map(), starts: [], flows: new Map(), fnRet: new Map(), hidden: new Map(), result: new Map() };
+  const w: World = { args: new Map(), decl: new Map(), starts: [], flows: new Map(), fnRet: new Map(), hidden: new Map(), byref: new Map(), maybe: new Map(), sizes: new Map(), result: new Map() };
   worlds.set(P, w);
   const starts = new Set<number>([...P.procs.keys()].filter(k => k >= lo && k < hi));
   const inCode = (a: number) => a >= lo && a < hi && img.isMapped(a);
   const pad = (a: number) => img.u8(a) === 0x90 || img.u8(a) === 0xcc;
   // direct calls, and the next routine after the padding at the end of each one
-  const sweep = (from: number) => { let va = from; const L = [...starts].filter(s => s > from); const end = L.length ? Math.min(...L) : hi; let guard = 0; while (va < end && guard++ < 200000) { const i = decode(img.bytes, img.offsetOf(va), va); if (i.mn === 'call' && i.ops[0].t === 'j') { const t = i.ops[0].v!; if (inCode(t) && !P.importAt(t) && !P.declareAt(t) && !starts.has(t)) { starts.add(t); todo.push(t); } } va += i.len || 1; } };
+  const sweep = (from: number) => { let va = from; const L = [...starts].filter(s => s > from); const end = L.length ? Math.min(...L) : hi; let guard = 0; while (va < end && img.isMapped(va) && guard++ < 2000000) { const i = decode(img.bytes, img.offsetOf(va), va); if (i.mn === 'call' && i.ops[0].t === 'j') { const t = i.ops[0].v!; if (inCode(t) && !P.importAt(t) && !P.declareAt(t) && !starts.has(t)) { starts.add(t); todo.push(t); } } va += i.len || 1; } };
   const todo = [...starts];
   while (todo.length) sweep(todo.pop()!);
   // Routines nothing calls directly: they stand between the end of one routine and the start of the next.
@@ -75,7 +76,7 @@ export function routinesOf(P: Program): Map<Proc, Flow> {
     const have = w.args.get(t); if (have !== undefined) return have;
     let va = t, n = 0; const end = endOf.get(t) ?? hi;
     w.args.set(t, 0);
-    while (va < end) { const i = decode(img.bytes, img.offsetOf(va), va); if (i.mn === 'ret') n = Math.max(n, i.ops[0]?.v ?? 0); va += i.len || 1; }
+    while (va < end && img.isMapped(va)) { const i = decode(img.bytes, img.offsetOf(va), va); if (i.mn === 'ret') n = Math.max(n, i.ops[0]?.v ?? 0); va += i.len || 1; }
     w.args.set(t, n); return n;
   };
   // a Declare always takes the same number of arguments: the fewest that ever wait for it
@@ -102,7 +103,11 @@ function place(P: Program, starts: number[]) {
     if (!mods.length) mods = P.objs.filter(o => o.o.kind === 'Module');
     // code that belongs to a form or class but is reached only by its own calls stays with it
     if (!mods.length && before >= 0) mods = [P.objs[before]];
-    const uses = run.map(s => { const r = new Map<number, number>(); let va = s; const end = starts[starts.indexOf(s) + 1] ?? P.p.codeEnd; while (va < end) { const x = decode(P.img.bytes, P.img.offsetOf(va), va); for (const o of x.ops) { const a = o.t === 'm' && !o.base ? (o.disp ?? 0) >>> 0 : o.t === 'i' ? o.v! : 0; for (const m of mods) if (m.o.modulePublicVA && a >= m.o.modulePublicVA && a < next(P, m.o.modulePublicVA)) r.set(m.o.index, (r.get(m.o.index) ?? 0) + 1); } va += x.len || 1; } return r; });
+    const uses = run.map(s => { const r = new Map<number, number>(); let va = s; const end = starts[starts.indexOf(s) + 1] ?? P.p.codeEnd; while (va < end && P.img.isMapped(va)) { const x = decode(P.img.bytes, P.img.offsetOf(va), va); for (const o of x.ops) { const a = o.t === 'm' && !o.base ? (o.disp ?? 0) >>> 0 : o.t === 'i' ? o.v! : 0; for (const m of mods) if (m.o.modulePublicVA && a >= m.o.modulePublicVA && a < next(P, m.o.modulePublicVA)) r.set(m.o.index, (r.get(m.o.index) ?? 0) + 1); } va += x.len || 1; } return r; });
+    // each module says how many routines it has, not counting the functions it declares from elsewhere
+    const count = mods.map(m => Math.max(0, m.o.methodCount - m.o.pcodeMethodCount)), exact = count.reduce((x, y) => x + y, 0) === run.length;
+    if (exact) { let k = 0; mods.forEach((m, q) => { for (let z = 0; z < count[q]; z++, k++) { const have = P.procs.get(run[k]); if (have) have.obj = m.o.index; else P.procs.set(run[k], { key: run[k], obj: m.o.index, name: '', known: false, kind: 'private', order: 0 }); } }); i = j; continue; }
+    if (mods.length > 1) P.notes.push(`which of ${mods.map(m => m.o.name).join(', ')} some routines belong to is worked out from the data they use`);
     let at = 0;
     run.forEach((s, k) => {
       if (mods.length > 1) for (let q = mods.length - 1; q > at; q--) { const own = uses[k].get(mods[q].o.index) ?? 0; if (own && own > (uses[k].get(mods[at].o.index) ?? 0) && !uses.slice(k + 1).some(u => (u.get(mods[at].o.index) ?? 0) > (u.get(mods[q].o.index) ?? 0))) { at = q; break; } }
@@ -139,6 +144,7 @@ export class NReader extends Reader {
     const { f, proc } = this;
     for (const x of f.why) this.why.push(x);
     this.scan();
+    this.byref = this.w.byref.get(proc.key) ?? new Set(); this.w.byref.set(proc.key, this.byref); // learned in the first pass
     this.result = this.w.result.get(proc.key); // where the routine keeps its result until it leaves
     const hidden = this.isObj ? (proc.isFunc ?? this.hasHidden()) : false;
     if (this.isObj && hidden) { this.isFunc = true; this.hiddenRet = 4 + f.argBytes; }
@@ -182,6 +188,7 @@ export class NReader extends Reader {
         if (ok) w++; else other++;
       });
       r = w > 0 && !other;
+      if (!w && !other && this.w.maybe.get(this.proc.key)) r = true; // never touched here, and every caller gives it a fresh place: a function that returns nothing
     }
     this.w.hidden.set(this.proc.key, r); return r;
   }
@@ -199,7 +206,7 @@ export class NReader extends Reader {
     order.reverse(); void ids;
     const key = (v: X | undefined) => (v ? JSON.stringify(v) : '');
     let result: Block[] = [];
-    const reset = () => { this.why = [...f.why]; this.tn = 0; this.temps = new Set(); this.sure = new Set(); this.freed = new Set(); this.outs = new Set(); this.taken = new Set(); this.given = new Set(); this.lastCall = undefined; };
+    const reset = () => { this.why = [...f.why]; this.tn = 0; this.temps = new Set(); this.sure = new Set(); this.freed = new Set(); this.tables = new Map(); this.outs = new Set(); this.taken = new Set(); this.given = new Set(); this.lastCall = undefined; };
     for (let round = 0; round < 30; round++) {
       reset(); this.need.clear(); this.ends.clear(); this.enter.clear();
       let changed = false; result = [];
@@ -211,7 +218,7 @@ export class NReader extends Reader {
           if (bad.has(r) || !ps.length || roots.includes(id)) continue;
           const vs = ps.filter(q => this.ends.has(q)).map(q => this.ends.get(q)![r]);
           if (vs.length && vs.every(v => v && key(v) === key(vs[0])) && this.steady(vs[0]!)) e[r] = vs[0];
-          else if (vs.length === ps.length) { const same = (w: 'ptr' | 'pv') => vs.every(v => (v as Fact | undefined)?.[w] && key((v as Fact)[w]) === key((vs[0] as Fact)[w])); const fact: Fact = { ...(same('ptr') ? { ptr: (vs[0] as Fact).ptr } : {}), ...(same('pv') ? { pv: (vs[0] as Fact).pv } : {}) }; if (fact.ptr || fact.pv) tabs.set(r, fact); }
+          else if (vs.length === ps.length) { const same = (w: 'ptr' | 'pv') => vs.every(v => (v as Fact | undefined)?.[w] && key((v as Fact)[w]) === key((vs[0] as Fact)[w])); const fact: Fact = { ...(same('ptr') ? { ptr: (vs[0] as Fact).ptr } : {}), ...(same('pv') ? { pv: (vs[0] as Fact).pv, sure: vs.every(v => (v as Fact).sure) } : {}) }; if (fact.ptr || fact.pv) tabs.set(r, fact); }
         }
         this.enter.set(id, e); this.tabs = tabs;
         result.push(this.block(b, { ...e }, ps));
@@ -248,6 +255,7 @@ export class NReader extends Reader {
       // the test at the end reads what was there before these were written
       if (b.t.k === 'if' || b.t.k === 'on') { const c = b.t.k === 'if' ? b.t.c : b.t.e; const late = b.s.filter(s => s.k === 'set' && s.va === -1 && s.d.k === 'var') as Extract<S, { k: 'set' }>[]; if (late.some(s => reads(c, s.d))) { const t = this.tmp(c.t), at = b.s.findIndex(s => s.k === 'set' && s.va === -1); b.s.splice(at, 0, { k: 'set', d: t, e: c, va: -2 }); if (b.t.k === 'if') b.t.c = t; else b.t.e = t; } }
     }
+    this.untable(result);
     for (const g of this.given) if (!this.stores.get(g)) { this.temps.add(g); this.sure.add(g); }
     for (const g of this.freed) if (g < 0) { this.temps.add(g); this.sure.add(g); }
     for (const g of this.outs) { this.temps.add(g); this.sure.add(g); }
@@ -262,7 +270,7 @@ export class NReader extends Reader {
     if (v.k === 'sp' || v.k === 'imp') return true;
     if (v.k === 'fsw' || v.k === 'b1' || v.k === 'hr') return false;
     if ((v as { ptr?: E }).ptr?.k === 'var' && ((v as { ptr: { slot?: number } }).ptr.slot) === 8 && this.isObj) return true; // the table of the object itself never changes
-    return !some(v, x => !(x.k === 'i' || x.k === 'f' || x.k === 's' || x.k === 'w' || x.k === 'var' && (x.slot === 8 && this.isObj || x.slot !== undefined && x.slot > 8 && x.slot < 5000 && !this.written.has(x.slot) && !this.byref.has(x.slot))));
+    return !some(v.k === 'adr' && v.e.k === 'var' && v.e.slot !== undefined && v.e.slot >= 8 && v.e.slot < 4000 && !this.written.has(v.e.slot) ? I(0) : v, x => !(x.k === 'i' || x.k === 'f' || x.k === 's' || x.k === 'w' || x.k === 'var' && (x.slot === 8 && this.isObj || x.slot !== undefined && x.slot > 8 && x.slot < 5000 && !this.written.has(x.slot) && !this.byref.has(x.slot))));
   }
 
   private block(b: NB, regs: Record<string, X | undefined>, ps: number[]): Block {
@@ -307,10 +315,36 @@ export class NReader extends Reader {
     if (v?.k === 'var' && v.slot !== undefined && v.slot < 0 && v.slot > -4000) this.w.result.set(this.proc.key, v.slot);
     if (v) this.set({ k: 'var', n: this.proc.name, t: t ?? v.t }, v, { obj: v.t === 'Obj' });
   }
-  private jumpTable(b: NB, i: Insn): T {
-    const T0 = b.table!, r = i.ops[0].idx!, v = this.val({ t: 'r', r, sz: 4 }), e = b.idx && v.t === 'UI1' && (v as { from?: E }).from ? (v as { from?: E }).from! : v;
-    return { k: 'on', how: 'GoTo', e, to: T0, f: -7 } as T;
+  tables = new Map<number, { e: E; to: number[] }>();
+  /** A jump through a table is a choice between numbers: written as one test after the other, which Select Case then takes together. */
+  private untable(result: Block[]) {
+    const by = new Map(result.map(b => [b.id, b])); let n = 0;
+    for (const [id, { e, to }] of this.tables) {
+      const b = by.get(id); if (!b) continue;
+      // the test before it: above the last number, go elsewhere
+      const q = (this.pred.get(id) ?? []).map(p => by.get(p)!), p = q[0], last = p && this.f.blocks.get(p.id)!.ins.at(-1)?.mn;
+      let other: number | undefined;
+      if (q.length === 1 && p.t.k === 'if' && (last === 'ja' || last === 'jbe')) { other = last === 'ja' ? p.t.t : p.t.f; p.t = { k: 'go', to: id }; }
+      if (other === undefined) { this.bad('the range of a jump table is not known'); other = to[0]; }
+      const want = new Map<number, number[]>(); to.forEach((t, k) => { if (t !== other) (want.get(t) ?? want.set(t, []).get(t)!).push(k); });
+      let cur = b; const list = [...want];
+      list.forEach(([t, ks], k) => {
+        const c = ks.map(v => simple(BIN('=', e, I(v), 'Bool'))).reduce((x, y) => BIN('Or', x, y, 'Bool'));
+        let nx = other!; if (k + 1 < list.length) { nx = 0x70000000 + id % 0x1000000 * 64 + ++n; }
+        cur.t = { k: 'if', c, t, f: nx };
+        if (k + 1 < list.length) { const z: Block = { id: nx, s: [], t: { k: 'ret' } }; result.push(z); by.set(nx, z); cur = z; }
+      });
+      if (!list.length) b.t = { k: 'go', to: other };
+    }
   }
+  private jumpTable(b: NB, i: Insn): T {
+    const T0 = b.table!, r = i.ops[0].idx!, v = this.num(this.get({ t: 'r', r, sz: 4 })), e = b.idx && v.t === 'UI1' && (v as { from?: E }).from ? (v as { from?: E }).from! : v;
+    this.tables.set(b.id, { e, to: T0 });
+    return { k: 'go', to: T0[0] };
+  }
+
+  /** In a standard module there is no object, so the first argument stands where the object would. */
+  slot(o: number, t: Ty = ''): E { if (o === 8 && !this.isObj) { if (t && !this.types.get(8)) this.types.set(8, t); return { k: 'var', n: this.names.get(8) ?? 'arg_8', slot: 8, t: t || this.types.get(8), cls: this.classes.get(8) }; } return super.slot(o, t); }
 
   // ---- values --------------------------------------------------------------------------------------------
 
@@ -390,14 +424,16 @@ export class NReader extends Reader {
     const isPart = (e: E, off: number) => e.k === 'fld' && e.n === `f_${hex(off)}` ? e.o : e.k === 'var' && e.slot !== undefined && e.slot < 0 && this.arrays.has(e.slot - off) ? { k: 'var', n: `var_${hex(-(e.slot - off))}`, slot: e.slot - off } as E : undefined;
     let d: E | undefined; const rest: Term[] = [];
     const many = ts.t.filter(q => q.f.length).length > 1;
-    for (const q of ts.t) { const D = !d && many && q.c === 1 && q.f.length === 1 && (q.f[0] as Fact).pv ? (q.f[0] as Fact).pv : !d && q.c === 1 && q.f.length === 1 ? isPart(q.f[0], 0xc) : undefined; if (D) d = D; else rest.push(q); }
+    // of several plain parts, the data pointer is the one read from a description of an array
+    const plainParts = ts.t.filter(q => q.c === 1 && q.f.length === 1 && (q.f[0] as Fact).pv), chosen = plainParts.find(q => (q.f[0] as Fact).sure) ?? (plainParts.length === 1 ? plainParts[0] : plainParts.find(q => !this.isIndex(q.f[0])));
+    for (const q of ts.t) { const D = !d && many && q === chosen ? (q.f[0] as Fact).pv : !d && q.c === 1 && q.f.length === 1 ? isPart(q.f[0], 0xc) : undefined; if (D) d = D; else rest.push(q); }
     if (!d) return undefined;
     const name = show(d), same = (e: E, off: number) => { const D = isPart(e, off); return !!D && show(D) === name; };
     // split by the lengths of the lower dimensions
     const dim = new Map<number, Term[]>();
     for (const q of rest) { let k = 0; const f = [...q.f]; for (let i = f.length - 1; i >= 0; i--) for (let z = 1; z < 8; z++) if (same(f[i], 0x10 + 8 * z)) { f.splice(i, 1); k++; break; } (dim.get(k) ?? dim.set(k, []).get(k)!).push({ c: q.c, f }); }
     const sizes = rest.filter(q => q.f.length).map(q => Math.abs(q.c));
-    const g0 = sizes.length ? gcd(sizes) : sz || 4, size = g0 < (sz || 1) ? sz : g0;
+    const g0 = sizes.length ? gcd(sizes) : sz || 4, known = this.elem(d), size = known || (g0 < (sz || 1) ? sz : g0);
     const ix: E[] = []; let field = ((ts.k % size) + size) % size, lows = 0;
     const n = Math.max(0, ...dim.keys()) + 1;
     for (let k = n - 1; k >= 0; k--) {
@@ -416,6 +452,16 @@ export class NReader extends Reader {
     if (field || this.recs.has(show(arr))) { this.recs.add(show(arr)); return { k: 'fld', o: el, n: `f_${hex(field)}`, t }; }
     field = 0; return el;
   }
+  /** A variable that is counted with somewhere in the routine is an index, not a pointer. */
+  private isIndex(e: E): boolean { return e.t === 'I2' || e.t === 'UI1' || e.k === 'var' && (e as { me?: number }).me !== undefined && !!this.own?.vars.has((e as { me: number }).me); }
+  /** The size of one element, when a ReDim, a fixed declaration or the argument list says it. */
+  private elem(d: E): number {
+    const a = d.k === 'adr' ? d.e : d, n = show(a), local = a.k === 'var' && a.slot !== undefined;
+    const p = a.k === 'var' && a.slot !== undefined && a.slot >= 8 ? this.proc.args?.find(x => x.n === a.n && x.ary) : undefined;
+    if (p && TY[p.t]) return { UI1: 1, I2: 2, Bool: 2, I4: 4, R4: 4, Str: 4, Obj: 4, R8: 8, Cy: 8, Date: 8, Var: 16 }[TY[p.t] as 'I4'] ?? 0;
+    return this.w.sizes.get((local ? this.proc.key + ':' : '') + n) ?? 0;
+  }
+  private learn(d: E, n: number) { const a = d.k === 'adr' ? d.e : d; if (n > 0 && n < 0x10000) this.w.sizes.set((a.k === 'var' && a.slot !== undefined ? this.proc.key + ':' : '') + show(a), n); }
   arrays = new Set<number>(); lbounds = new Map<string, number>();
 
   /** Does a number written to the frame in an earlier block still stand there? Not if a routine was given the address. */
@@ -437,10 +483,11 @@ export class NReader extends Reader {
       const v = this.stk.get(a.x);
       if (v && (a.x < this.low || v.k === 'imp' || v.k === 'sp')) return v;
       if (a.x === 8 && this.isObj) return this.slot(8);
+      if (a.x >= 8 && sz === 4 && this.byref.has(a.x) && !(a.x === 8 && this.isObj)) return { k: 'adr', e: this.slot(a.x) };
       const c = this.fr.get(a.x); if (c && sz === 4 && a.x < 0) return c;
       if (this.hiddenRet && a.x === this.hiddenRet) return { k: 'adr', e: { k: 'var', n: this.proc.name, t: '' } };
       const q = sz === 4 ? this.tabSlot.get(a.x) : undefined;
-      const w = this.slot(a.x, sz === 4 ? '' : t); return q ? { ...w, ...q } as E : a.x < 0 && sz === 4 && this.arrays.has(a.x - 0xc) ? { ...w, pv: this.slot(a.x - 0xc) } as E : w;
+      const w = this.slot(a.x, sz === 4 ? '' : t); return q ? { ...w, ...q } as E : a.x < 0 && sz === 4 && this.arrays.has(a.x - 0xc) ? { ...w, pv: this.slot(a.x - 0xc), sure: true } as E : w;
     }
     if (a.k === 'i') {
       const n = this.img.importsByIat.has(a.v >>> 0) ? this.P.importAt(a.v >>> 0) : undefined;
@@ -450,7 +497,7 @@ export class NReader extends Reader {
     const e = this.lv(a, sz, false, sz === 4 && t === 'I4' ? '' : t)!;
     const { b, c } = a.k === 'i' ? { b: undefined, c: 1 } : split(a as E);
     if (b && c === 0 && sz === 4 && e.k !== 'bad') (e as Fact).ptr = b.k === 'adr' ? b.e : b; // it may turn out to be the table of an object
-    if (sz === 4 && e.k !== 'bad') { const z = e as E & { me?: number; ga?: number }; const D = e.k === 'fld' && e.n === 'f_C' ? e.o : z.me !== undefined && z.me >= 0x40 ? this.mine(z.me - 0xc, '') : z.ga !== undefined ? this.global(z.ga - 0xc, '') : undefined; if (D) (e as Fact).pv = D; }
+    if (sz === 4 && e.k !== 'bad') { const z = e as E & { me?: number; ga?: number }; if (e.k === 'fld' && e.n === 'f_C') (e as Fact).sure = true; const D = e.k === 'fld' && e.n === 'f_C' ? e.o : z.me !== undefined && this.own?.vars.has(z.me - 0xc) ? undefined : z.me !== undefined && z.me >= 0x40 ? this.mine(z.me - 0xc, '') : z.ga !== undefined ? this.global(z.ga - 0xc, '') : undefined; if (D) (e as Fact).pv = D; }
     return e;
   }
   writable(a: number): boolean { const s = this.img.sectionOf(a); return !s || !!(s.characteristics & 0x80000000); }
@@ -477,7 +524,7 @@ export class NReader extends Reader {
       const e = v.k === 'b1' ? v.c : v;
       if (e.k === 'i' || e.k === 'f' || e.k === 's' || e.k === 'w' || !hits(e.k === 'adr' ? { k: 'w', v: '' } : e)) return v;
       const k = show(e) + (e.t ?? ''); let t = done.get(k);
-      const fact = { ...((v as Fact).ptr ? { ptr: (v as Fact).ptr } : {}), ...((v as Fact).pv ? { pv: (v as Fact).pv } : {}) };
+      const fact = { ...((v as Fact).ptr ? { ptr: (v as Fact).ptr } : {}), ...((v as Fact).pv ? { pv: (v as Fact).pv, sure: (v as Fact).sure } : {}) };
       if (!t) { t = { ...this.tmp(e.t), cls: (e as { cls?: string }).cls } as E; done.set(k, t); this.out.push({ k: 'set', d: t, e, va: this.va }); }
       return v.k === 'b1' ? { k: 'b1', c: t } : { ...t, ...fact } as E;
     };
@@ -509,7 +556,7 @@ export class NReader extends Reader {
     if (d.k === 'var' && d.n === this.proc.name && d.slot === undefined) { this.retStore(e, a, sz); return; }
     if (d.k === 'fld' && d.o.k === 'var' && d.o.n === this.proc.name && d.o.slot === undefined) return this.retPart(e, parseInt(d.n.slice(2), 16), sz);
     this.set(d, e, { obj: e.t === 'Obj' });
-    if (a.k === 'sp') { const { ptr, pv } = v as Fact; if ((ptr || pv) && sz === 4) this.tabSlot.set(a.x, { ...(ptr ? { ptr } : {}), ...(pv ? { pv } : {}) }); else this.tabSlot.delete(a.x); }
+    if (a.k === 'sp') { const { ptr, pv } = v as Fact; if ((ptr || pv) && sz === 4) this.tabSlot.set(a.x, { ...(ptr ? { ptr } : {}), ...(pv ? { pv, sure: (v as Fact).sure } : {}) }); else this.tabSlot.delete(a.x); }
     if (a.k === 'sp' && a.x < 0) { if (e.k === 'i' && sz === 4) this.fr.set(a.x, e); else this.fr.delete(a.x); }
   }
   /** A result of more than four bytes is handed over in pieces. */
@@ -888,6 +935,7 @@ export class NReader extends Reader {
     else for (let k = 0; k < n; k += 4) a.push(this.pop());
     let ret: E | undefined;
     const fn = obj ? q.isFunc ?? this.hiddenOf(q) : a.length > 0 && this.isOut(a[0]) && !q.args && this.firstIsResult(q);
+    if (obj && !q.isFunc && q.kind !== 'event' && a.length) this.w.maybe.set(q.key, (this.w.maybe.get(q.key) ?? true) && this.isOut(a[a.length - 1]));
     if (fn) ret = obj ? a.pop() : a.shift();
     if (a.length) a = this.spread(a);
     a = a.map(x => this.arg(x));
@@ -899,7 +947,7 @@ export class NReader extends Reader {
     if (q.prop === 'Let' || q.prop === 'Set') { const v = a.pop()!; return void this.set({ k: 'mem', o: me ?? this.slot(8), n: q.name, a, g: 'get' }, v, { obj: q.prop === 'Set' }); }
     if (ret) { this.give(ret, e); this.regs.eax = obj ? { k: 'hr' } : ret; this.gone.delete('eax'); return; }
     if (obj) { this.out.push({ k: 'do', e, va: this.va }); return; }
-    const r = this.act({ ...e, t: this.w.fnRet.get(q.key) ?? '' } as E); this.regs.eax = r; this.gone.delete('eax'); this.lastFn = { key: q.key, e: r }; this.watch = { key: q.key, n: (r as { n: string }).n };
+    const r = this.act({ ...e, t: this.w.fnRet.get(q.key) ?? '', key: q.key } as E); this.regs.eax = r; this.gone.delete('eax'); this.lastFn = { key: q.key, e: r }; this.watch = { key: q.key, n: (r as { n: string }).n };
   }
   watch?: { key: number; n: string };
   private hiddenOf(q: Proc): boolean { const f = this.w.flows.get(q); if (!f) return false; const h = this.w.hidden.get(q.key); if (h !== undefined) return h; const r = new NReader(this.P, q, f, this.recs); return this.w.hidden.get(q.key) ?? r.isFunc; }
@@ -957,7 +1005,7 @@ export class NReader extends Reader {
     if (r === 'ObjIs') { const b = this.pop(), a = this.pop(); const z = (x: E): E => (x.k === 'i' && x.v === 0 ? W('Nothing') : x); pure(BIN('Is', z(b), z(a), 'Bool')); return fin(); }
     if (r === 'ObjVar' || r === 'UnkVar') { pure({ ...V(this.raw()), t: 'Obj' } as E); return fin(); }
     if (r === 'New') { const c = this.raw(), k = c.k === 'i' ? this.P.classRef(c.v >>> 0) : undefined; this.done(this.act(k ? { k: 'new', c: k.cls, t: 'Obj' } : this.bad(`a new object at ${hex(i.va)} has an unknown class`))); return fin(); }
-    if (r === 'New2') { const c = this.raw(), d = this.pop(), k = c.k === 'i' ? this.P.classRef(c.v >>> 0) : undefined; this.set(this.val(d), k ? { k: 'new', c: k.cls, t: 'Obj' } : this.bad(`a new object at ${hex(i.va)} has an unknown class`), { obj: true }); this.done(); return fin(); }
+    if (r === 'New2') { const c = this.raw(), k = c.k === 'i' ? this.P.classRef(c.v >>> 0) : undefined; this.raw(); if (!k) this.bad(`a new object at ${hex(i.va)} has an unknown class`); this.done(); return fin(); } // only made for variables declared As New, and says so there
     if (r === 'CastObj' || r === 'CastObjVar') { const v = r === 'CastObj' ? this.pop() : V(this.raw()); this.raw(); pure({ ...v, t: 'Obj' } as E); return fin(); }
     if (r === 'CheckType') { this.raw(); this.raw(); this.done(this.bad(`TypeOf at ${hex(i.va)} is not understood`)); return fin(); }
     if (/^(I2I4|UI1I2|UI1I4)$/.test(r)) { const v = this.num(adrOf(ecx)); pure(this.conv(r.startsWith('I2') ? 'I2' : 'UI1', r.endsWith('I4') ? 'I4' : 'I2', v)); return fin(); }
@@ -977,7 +1025,7 @@ export class NReader extends Reader {
     if ((m = /^_adj_fdiv(r?)_(m64|m32|m32i|m16i|r)$/.exec(r))) { this.bad(`the division at ${hex(i.va)} is not understood`); this.done(); return fin(); }
     if (/^[LU]bound$/.test(r)) { const k = this.pop(), a = this.val(this.pop()); pure(CALL(r === 'Lbound' ? 'LBound' : 'UBound', k.k === 'i' && k.v === 1 ? [a] : [a, k], 'I4')); return fin(); }
     if (/^Redim(Preserve)?(Var2?)?$/.test(r)) {
-      const fe = this.raw(), sz = this.raw(), arr = this.val(this.pop()), vt = this.raw(), nd = this.raw(), b: E[] = [], c = nd.k === 'i' ? nd.v : 0; void sz;
+      const fe = this.raw(), sz = this.raw(), arr = this.val(this.pop()), vt = this.raw(), nd = this.raw(), b: E[] = [], c = nd.k === 'i' ? nd.v : 0; if (sz.k === 'i') this.learn(arr, sz.v);
       if (!c || c > 60) this.bad(`the ReDim at ${hex(i.va)} is not understood`);
       for (let k = 0; k < c; k++) { const hi = this.pop(), lo = this.pop(); b.unshift(lo, hi); }
       const el: Record<number, string> = { 2: 'Integer', 3: 'Long', 4: 'Single', 5: 'Double', 6: 'Currency', 7: 'Date', 8: 'String', 9: 'Object', 11: 'Boolean', 12: 'Variant', 17: 'Byte' };
@@ -1059,6 +1107,7 @@ export class NReader extends Reader {
     if (d.k !== 'sp' || D.k !== 'i') { if (d.k === 'sp') this.arrays.add(d.x); return; }
     this.arrays.add(d.x);
     const at = D.v >>> 0, nd = this.img.u16(at);
+    this.learn(this.slot(d.x), this.img.u32(at + 4));
     if (nd === 1) this.lbounds.set(show(this.slot(d.x)), this.img.i32(at + 0x14));
   }
   rtc(n: string, start: number) {

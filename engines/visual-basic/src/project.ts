@@ -58,6 +58,9 @@ export class Program {
     this.img = new Image(bytes);
     this.p = parseVBProject(this.img);
     for (const w of this.p.warnings) this.notes.push(w);
+    // where the code is said to stand is a claim of the file: keep it inside what the file really holds
+    const sec = this.img.sectionOf(this.p.codeStart), top = sec ? sec.va + Math.min(sec.rawSize, sec.vsize || sec.rawSize) : 0;
+    if (!sec || this.p.codeStart >= top) this.p.codeEnd = this.p.codeStart; else this.p.codeEnd = Math.min(Math.max(this.p.codeEnd, this.p.codeStart), top);
     for (const d of this.p.declares) if (d.type === 7) { // a function named by number has the number where the name's address would be
       const n = this.img.u32(d.entryVA + 4) ? 0 : this.img.u16(d.entryVA + 8);
       this.declByEntry.set(d.entryVA, n ? (/msvbvm/i.test(d.lib) && runtimeOrdinalName(d.lib, n)) || `Ordinal_${n}` : d.func || `Function_${hex(d.entryVA)}`);

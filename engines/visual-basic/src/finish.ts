@@ -17,6 +17,7 @@ export function simple(e: E): E {
       if (l.k === 'call' && l.f === '@cmpt' && e.r.v === 0) return BIN(e.op, CALL('StrComp', [l.a[0], l.a[1], I(1)], 'I2'), I(0), 'Bool');
       const cond = l.t === 'Bool' && (l.k === 'bin' && (NOT[l.op] || /^(And|Or|Xor|Is|Like)$/.test(l.op)) || l.k === 'un' && l.op === 'Not' || l.k === 'call');
       if (cond && (e.op === '=' || e.op === '<>')) { if (e.r.v === 0) return e.op === '<>' ? l : negate(l); if (e.r.v === -1) return e.op === '=' ? l : negate(l); }
+      if (l.k === 'bin' && (l.op === '-' || l.op === '+') && l.r.k === 'i' && (e.op === '=' || e.op === '<>') && l.t !== 'R8') return f(BIN(e.op, l.l, I(l.op === '-' ? e.r.v + l.r.v : e.r.v - l.r.v, e.r.t), 'Bool'));
       if (l.k === 'i') { const a = l.v, b = e.r.v; const v = { '=': a === b, '<>': a !== b, '<': a < b, '>': a > b, '<=': a <= b, '>=': a >= b }[e.op]; return I(v ? -1 : 0, 'Bool'); }
     }
     if (e.k === 'bin' && e.op === '@raw') return e.l;
@@ -52,7 +53,18 @@ export function finish(L: Lifted, n: NReader) {
   loops(L);
   // anything made for this reader only must not reach the text
   for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'call' && x.f[0] === '@' || x.k === 'var' && x.n[0] === '@' && x.n !== '@Global' || x.k === 'w' && x.v[0] === '@') { const w = `a value (${x.k === 'call' ? x.f : x.k === 'var' ? x.n : (x as { v: string }).v}) could not be put into words`; if (!L.why.includes(w)) L.why.push(w); } }); return e; });
-  void n;
+  // a value that is read must have been given somewhere
+  const given = new Set<string>(), asked = new Set<string>();
+  const own = (x: E): x is Extract<E, { k: 'var' }> => x.k === 'var' && x.slot !== undefined && x.slot >= 4000;
+  for (const b of L.blocks) {
+    for (const s of b.s) if (s.k === 'set' && own(s.d)) given.add(s.d.n);
+    each(b, e => { walk(e, x => { if (own(x)) asked.add(x.n); }); return e; });
+    if (b.t.k === 'for' && own(b.t.ctr)) given.add(b.t.ctr.n);
+  }
+  for (const v of asked) if (!given.has(v)) L.why.push(`the value ${v} is used but was never seen being set`);
+  // routines of modules whose result someone uses are functions
+  const use = (e: E, top: boolean) => walk(e, x => { const k = (x as { key?: number }).key; if (x.k === 'call' && k !== undefined && !(top && x === e) && !n.w.fnRet.has(k)) n.w.fnRet.set(k, 'I4'); });
+  for (const b of L.blocks) { for (const s of b.s) { if (s.k === 'set') { use(s.e, false); use(s.d, false); } else if (s.k === 'do') use(s.e, true); else if (s.k === 'raw') s.a.forEach(a => use(a, false)); } if (b.t.k === 'if') use(b.t.c, false); else if (b.t.k === 'on') use(b.t.e, false); else if (b.t.k === 'for') b.t.a.forEach(a => use(a, false)); }
 }
 
 /** For Each, and For with a Variant or Currency counter: the runtime keeps these loops. */

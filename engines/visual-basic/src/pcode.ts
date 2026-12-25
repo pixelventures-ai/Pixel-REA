@@ -323,7 +323,7 @@ export class PReader extends Reader {
       const v = this.val(this.pop()), c = this.P.classRef(this.cp(w[0]));
       let e: E = v;
       if (c?.cls === '@Global') e = { k: 'var', n: '@Global', t: 'Obj', cls: '_Global' };
-      else if (c?.own && c.own.o.kind !== 'Class' && v.k === 'var' && v.slot === undefined) e = { k: 'var', n: c.own.o.name, t: 'Obj', cls: c.own.o.name };
+      else if (c?.own && c.own.o.kind !== 'Class' && v.k === 'var' && v.slot === undefined) { const g = (v as { ga?: number }).ga; if (g) this.P.globals.set(g, { n: c.own.o.name, cls: c.own.o.name }); e = { k: 'var', n: c.own.o.name, t: 'Obj', cls: c.own.o.name }; }
       else if (c) {
         if (v.k === 'var') { e = { ...v, cls: c.cls }; if (v.slot !== undefined) { this.classes.set(v.slot, c.cls); this.types.set(v.slot, 'Obj'); this.names.set(v.slot, v.n); } this.auto(v, c.cls); }
       } else this.bad(`a new object at ${hex(this.va)} has an unknown class`);
