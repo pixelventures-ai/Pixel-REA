@@ -51,6 +51,7 @@ export function finish(L: Lifted, n: NReader) {
     if (b.t.k === 'if' && b.t.c.k === 'i') b.t = { k: 'go', to: b.t.c.v ? b.t.t : b.t.f };
   }
   loops(L);
+  plainArgs(L, n);
   // anything made for this reader only must not reach the text
   for (const b of L.blocks) each(b, e => { walk(e, x => { if (x.k === 'call' && x.f[0] === '@' || x.k === 'var' && x.n[0] === '@' && x.n !== '@Global' || x.k === 'w' && x.v[0] === '@') { const w = `a value (${x.k === 'call' ? x.f : x.k === 'var' ? x.n : (x as { v: string }).v}) could not be put into words`; if (!L.why.includes(w)) L.why.push(w); } }); return e; });
   // a value that is read must have been given somewhere
@@ -65,6 +66,23 @@ export function finish(L: Lifted, n: NReader) {
   // routines of modules whose result someone uses are functions
   const use = (e: E, top: boolean) => walk(e, x => { const k = (x as { key?: number }).key; if (x.k === 'call' && k !== undefined && !(top && x === e) && !n.w.fnRet.has(k)) n.w.fnRet.set(k, 'I4'); });
   for (const b of L.blocks) { for (const s of b.s) { if (s.k === 'set') { use(s.e, false); use(s.d, false); } else if (s.k === 'do') use(s.e, true); else if (s.k === 'raw') s.a.forEach(a => use(a, false)); } if (b.t.k === 'if') use(b.t.c, false); else if (b.t.k === 'on') use(b.t.e, false); else if (b.t.k === 'for') b.t.a.forEach(a => use(a, false)); }
+}
+
+/** An argument handed over by reference is written by its name; only a record keeps its fields. */
+function plainArgs(L: Lifted, n: NReader) {
+  type V = Extract<E, { k: 'var' }>;
+  const isArg = (x: E): x is V => x.k === 'var' && x.slot !== undefined && x.slot >= 8 && x.slot < 4000 && n.byref.has(x.slot) && !(x.slot === 8 && n.isObj);
+  const isWeb = (x: E): x is V => x.k === 'var' && x.slot !== undefined && x.slot > 5000 && x.slot < 6000;
+  const record = new Set<number>(), written = new Set<number>(), from = new Map<number, E[]>();
+  const all = (f: (e: E) => void) => { for (const b of L.blocks) { for (const s of b.s) if (s.k === 'set') { f(s.d); f(s.e); } else if (s.k === 'do') f(s.e); else if (s.k === 'raw') s.a.forEach(f); if (b.t.k === 'if') f(b.t.c); else if (b.t.k === 'on') f(b.t.e); else if (b.t.k === 'for') { f(b.t.ctr); b.t.a.forEach(f); } } };
+  all(e => walk(e, x => { if (x.k === 'fld' && (isArg(x.o) || isWeb(x.o)) && (x.n !== 'f_0' || x.o.k === 'var' && x.o.t === 'Rec')) record.add((x.o as V).slot!); }));
+  for (const b of L.blocks) for (const s of b.s) if (s.k === 'set') {
+    if (isWeb(s.d)) (from.get(s.d.slot!) ?? from.set(s.d.slot!, []).get(s.d.slot!)!).push(s.e);
+    const d = s.d.k === 'fld' ? s.d.o : s.d; if (isArg(d)) written.add(d.slot!);
+  }
+  // a value that is always one of the arguments themselves
+  const ref = new Set([...from].filter(([k, v]) => !record.has(k) && v.every(e => isArg(e) && !record.has(e.slot!) && !written.has(e.slot!))).map(([k]) => k));
+  for (const b of L.blocks) each(b, e => map(e, x => (x.k === 'fld' && x.n === 'f_0' && (isArg(x.o) && !record.has(x.o.slot!) || isWeb(x.o) && ref.has(x.o.slot!)) ? { ...x.o, t: x.t || x.o.t } as E : undefined)));
 }
 
 /** For Each, and For with a Variant or Currency counter: the runtime keeps these loops. */

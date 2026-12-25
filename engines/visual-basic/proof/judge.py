@@ -349,7 +349,7 @@ def compare(vbp,out,res,flat=False):
             if m: res.append((vbp,k,x[0],'marked',m[0][14:],notes)); continue
             try: gs=G(x[3],{'const':dict(const),'with':None,'self':k,'base':base,'flat':flat})
             except Exception as e: res.append((vbp,k,x[0],'unread','source: '+str(e)[:90],notes)); continue
-            try: gr=G([ren(l,names) for l in y[3]],{'const':{},'with':None,'self':k,'flat':flat}); gr.alias=alias; gs.fn=fn; gs.mods=set(parts); gs.loc=locals_of(x)
+            try: gr=G([ren(l,names) for l in y[3]],{'const':{},'with':None,'self':k,'flat':flat}); gr.alias=alias; gs.fn=fn; gs.mods=set(parts); gs.loc=locals_of(x); gs.own=locals_of((x[0],'','',x[3]))-{x[0].lower()}
             except Exception as e: res.append((vbp,k,x[0],'unread','recovered: '+str(e)[:90],notes)); continue
             if flat:
                 import equal

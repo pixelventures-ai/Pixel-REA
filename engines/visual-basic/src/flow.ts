@@ -12,7 +12,7 @@ import { hex, libType } from './project.ts';
 export type AV = { k: 'imp'; n: string } | { k: 'i'; v: number } | { k: 'sp'; x: number };
 export interface NB { id: number; ins: Insn[]; succ: number[]; // in order: for a conditional jump [taken, not taken]
   regs: Map<string, AV>; slots: Map<number, AV>; esp: number; low: number; leaving: boolean; table?: number[]; idx?: number; end: 'jump' | 'cond' | 'ret' | 'dead' | 'table' | 'fall'; check?: 'trap' | 'pass' | 'new' | 'div' }
-export interface Flow { blocks: Map<number, NB>; entry: number; why: string[]; guard: Map<number, { off: number; iid: string }>; reserved: number; handlers: number[]; made: { addr: AV | undefined; reg?: string; disp?: number; cls: number }[]; argBytes: number; calls: Map<number, Map<number, number>> }
+export interface Flow { blocks: Map<number, NB>; entry: number; why: string[]; guard: Map<number, { off: number; iid: string }>; reserved: number; framed: boolean; handlers: number[]; made: { addr: AV | undefined; reg?: string; disp?: number; cls: number }[]; argBytes: number; calls: Map<number, Map<number, number>> }
 
 export const R32: Record<string, string> = { eax: 'eax', ax: 'eax', al: 'eax', ah: 'eax', ecx: 'ecx', cx: 'ecx', cl: 'ecx', ch: 'ecx', edx: 'edx', dx: 'edx', dl: 'edx', dh: 'edx', ebx: 'ebx', bx: 'ebx', bl: 'ebx', bh: 'ebx', esi: 'esi', si: 'esi', edi: 'edi', di: 'edi', ebp: 'ebp', bp: 'ebp', esp: 'esp', sp: 'esp' };
 const TRAP = /^(__vbaErrorOverflow|__vbaGenerateBoundsError|__vbaFPException|__vbaFailedFriend)$/, PASS = /^__vbaHresultCheck(Obj)?$/;
@@ -51,11 +51,13 @@ export class Tracer {
     throw new Error('its jumps could not be followed');
   }
 
+  /** Is the address just handed over the way back from a GoSub? */
+  private gosub(va: number): boolean { const { P } = this, { img } = P; for (let k = 0; k < 4 && img.isMapped(va); k++) { const i = decode(img.bytes, img.offsetOf(va), va), o = i.ops[0]; if (i.mn === 'call') return o?.t === 'm' && !o.base && /go/i.test((img.importsByIat.has(o.disp! >>> 0) && P.importAt(o.disp! >>> 0)) || ''); if (/^(j|ret)/.test(i.mn) || !i.len) return false; va += i.len; } return false; }
   private inside(v: number): boolean { return v > this.entry && v < this.end && this.P.img.isMapped(v); }
 
   private pass(leaders: Set<number>): Flow {
     const { P } = this, { img } = P;
-    const f: Flow = { blocks: new Map(), entry: this.entry, why: [], guard: new Map(), reserved: 0, handlers: [], made: [], argBytes: 0, calls: new Map() };
+    const f: Flow = { blocks: new Map(), entry: this.entry, why: [], guard: new Map(), reserved: 0, framed: false, handlers: [], made: [], argBytes: 0, calls: new Map() };
     const work: { at: number; regs: Map<string, AV>; slots: Map<number, AV>; esp: number; low: number; leaving: boolean }[] = [{ at: this.entry, regs: new Map(), slots: new Map(), esp: 4, low: 4, leaving: false }];
     let steps = 0; const deep = new Set<number>();
     while (work.length) {
@@ -104,6 +106,7 @@ export class Tracer {
           const v = get(p);
           esp -= 4;
           if (v) slots.set(esp, v); else slots.delete(esp);
+          if (p.t === 'i' && this.inside(p.v! >>> 0) && !this.gosub(i.va + i.len)) leaving = true; // where to go once everything is cleaned up
           // a register put aside before the routine uses it is not an argument
           if (r && SAVED.has(r) && !regs.has('!' + r) && low === esp + 4) { regs.set('!' + r, { k: 'i', v: 1 }); low = esp; }
           else if (low === esp + 4 && (p.seg === 'fs' || r === 'ecx' && b.ins.length === 1 && w.at === this.entry || r === 'eax' && b.ins.length > 1 && b.ins[b.ins.length - 2].ops[1]?.seg === 'fs')) low = esp;
@@ -111,7 +114,7 @@ export class Tracer {
           continue;
         }
         if (i.mn === 'pop') { const v = slots.get(esp); esp += 4; put(p, v); if (esp > low) low = esp; continue; }
-        if (i.mn === 'mov') { const v = get(q); if (q.t === 'r' && R32[q.r!] === 'esp' && p.t === 'm') { const a = addr(p); if (a?.k === 'sp' && a.x < 0) f.reserved = Math.min(f.reserved, a.x); } put(p, v); if (p.t === 'r' && R32[p.r!] === 'esp') low = esp; if (p.t === 'r' && SAVED.has(R32[p.r!])) regs.set('!' + R32[p.r!], { k: 'i', v: 1 }); continue; }
+        if (i.mn === 'mov') { const v = get(q); if (q.t === 'r' && R32[q.r!] === 'esp' && p.t === 'm') { const a = addr(p); if (a?.k === 'sp' && a.x < 0 && !f.reserved && w.at === this.entry) f.reserved = a.x; } if (w.at === this.entry && p.t === 'r' && R32[p.r!] === 'ebp' && q.t === 'r' && R32[q.r!] === 'esp') f.framed = true; put(p, v); if (p.t === 'r' && R32[p.r!] === 'esp') low = esp; if (p.t === 'r' && SAVED.has(R32[p.r!])) regs.set('!' + R32[p.r!], { k: 'i', v: 1 }); continue; }
         if (i.mn === 'lea') { put(p, addr(q)); if (p.t === 'r' && SAVED.has(R32[p.r!])) regs.set('!' + R32[p.r!], { k: 'i', v: 1 }); if (p.t === 'r' && R32[p.r!] === 'esp') low = esp; continue; }
         if (i.mn === 'xor' && p.t === 'r' && q.t === 'r' && p.r === q.r && p.sz === 4) { put(p, { k: 'i', v: 0 }); if (SAVED.has(R32[p.r!])) regs.set('!' + R32[p.r!], { k: 'i', v: 1 }); continue; }
         if ((i.mn === 'add' || i.mn === 'sub') && p.t === 'r' && R32[p.r!] === 'esp') { const v = get(q); if (v?.k === 'i') { const d = i.mn === 'add' ? v.v | 0 : -(v.v | 0); const atLow = esp === low; esp += d; if (d < 0 && atLow && !b.ins.slice(0, -1).some(x => x.mn === 'call') && w.at === this.entry) low = esp; if (esp > low) low = esp; while (marks.length && esp > marks[marks.length - 1]) marks.pop(); } else f.why.push(`the stack moves by an unknown amount at ${hex(i.va)}`); continue; }

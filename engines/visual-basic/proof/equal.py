@@ -19,6 +19,7 @@ class Slow(Exception): pass
 class Side:
     def __init__(s,g,rec): s.g=g; s.rec=rec; s.pred={}; s.fn=getattr(g,'fn',set())
 class Eq:
+    trace=False
     def __init__(s,src,rec,notes,decl):
         s.A,s.B=src,rec; rec.whole={m.group(1).lower() for l in rec.L for m in re.finditer(r'(?i)\b(var_[0-9a-f]+)\.f_',l)}; s.notes=notes; s.decl=decl; s.phi={}; s.bind={}; s.back={}; s.fields={}; s.inc={}; s.n=0; s.assume=set()
         s.until=time.process_time()+LIMIT; s.joinA=joins(src); s.joinB=joins(rec)
@@ -71,6 +72,7 @@ class Eq:
             if f[0]=='id' and s.key(f,rec,env) is None:
                 n=f[1]
                 if n in('varptr','objptr') and len(a)==1 and s.key(a[0],rec,env): return ('call',('nm',n),(('ref',s.key(a[0],rec,env)),))
+                if n in('len','lenb') and len(a)==1 and not rec and s.key(a[0],rec,env) in s.A.recs: return ('n',s.A.recs[s.key(a[0],rec,env)][0])
                 if n in PURE and n not in s.A.fn: return ('call',('nm',n),tuple(s.ev(x,rec,env,st) for x in a))
                 return s.act(e,rec,env,st)
             if f[0]=='mem' and f[1][0]=='id' and f[1][1] in s.A.mods and f[2] in s.A.fn: return s.act(('call',('id',f[2]),a),rec,env,st)
@@ -79,7 +81,7 @@ class Eq:
                 if st.get('stmt') is e or f[2] in METHODS: return s.event(('m',o,f[2],v),e,rec,env,st)
                 return ('get',o,f[2],st['ver'],v)
             b=s.ev(f,rec,env,st)
-            return ('ix',b,tuple(s.ev(x,rec,env,st) for x in a),st['mem'])
+            return ('ix',b,tuple(s.ev(x,rec,env,st) for x in a),st['mem']+st['own'].get(b,0))
         if k=='conv':
             x=s.ev(e[2],rec,env,st); return x if x[0] in 'n' else ('conv',e[1],x)
         if k=='new': return s.event(('new',e[1].split('.')[-1]),e,rec,env,st)
@@ -112,6 +114,10 @@ class Eq:
             return ('n',~v[1]) if v[0]=='n' else ('not',v)
         if k in('to','named'): return (k,)+tuple(s.ev(x,rec,env,st) if isinstance(x,tuple) else x for x in e[1:])
         return e
+    def wrote(s,b,rec,st):
+        n=b[1] if b[0]=='in' and '.' not in b[1] else None
+        if n and (re.match(r'^var_[0-9a-f]+$',n) if rec else n in s.A.own): st['own'][b]=st['own'].get(b,0)+1
+        else: st['mem']+=1
     def act(s,e,rec,env,st):
         n=e[1][1]; v=tuple(s.ev(x,rec,env,st) for x in e[2]); return s.event(('f',n,v),e,rec,env,st)
     def event(s,x,e,rec,env,st):
@@ -127,7 +133,7 @@ class Eq:
                 while v[0]=='conv' and v[1] in('cstr','cint','clng','cbyte','csng','cdbl','cbool','ccur','cdate') : v=v[2]
                 for z in [z for z in env if z.startswith(q+'.')]: del env[z]
                 env[q]=v; return
-            if t[0]=='call': b=s.ev(t[1],rec,env,st); a=tuple(s.ev(y,rec,env,st) for y in t[2]); st['q'].append((('put',b,a,v),x,st['ver'])); st['mem']+=1; st['no']+=1; return
+            if t[0]=='call': b=s.ev(t[1],rec,env,st); a=tuple(s.ev(y,rec,env,st) for y in t[2]); st['q'].append((('put',b,a,v),x,st['ver'])); st['no']+=1; s.wrote(b,rec,st); return
             if t[0]=='mem': o=s.ev(t[1],rec,env,st); st['q'].append((('prop',o,t[2],v),x,st['ver'])); st['ver']+=1; st['no']+=1; return
             st['q'].append((('prop',('nm','me'),t[1],v),x,st['ver'])); st['ver']+=1; st['no']+=1; return
         if k=='do':
@@ -325,6 +331,7 @@ class Eq:
                         if pk['q'] and sa.get('cond',(None,))[0]!=i: sa['cond']=(i,s.ev(norm(a[1],A.env),False,ea,sa)); continue
                 if sa['q'] or sb['q']:
                     now=(i,j,len(sa['q']),len(sb['q']))
+                    if now==last and s.trace: print('STUCK source at',A.n[i],'\n recovered at',B.n[j],'\n waiting',sa['q'][:2],sb['q'][:2])
                     if now==last: raise Bad(f"source does {tell(sa['q'][0][1])}, recovered does not" if sa['q'] else f"recovered does {tell(sb['q'][0][1])}, source does not")
                     last=now
                     # the side that is behind may stand at a join or an empty step
@@ -345,7 +352,7 @@ class Eq:
                     seen[p]=(dict(ea),dict(eb))
                     for q in f[0]: ea[q]=('phi',p,q)
                     for q in f[1]: eb[q]=('phi',p,q)
-                    sa['ver']=sb['ver']=sa['no']=sb['no']=sa['mem']=sb['mem']=1000*s.order[p]
+                    sa['ver']=sb['ver']=sa['no']=sb['no']=sa['mem']=sb['mem']=1000*s.order[p]; sa['own'],sb['own']={},{}
                     handled=p; sa['at']=i; sb['at']=j; continue
                 RUN=('s','with','sel')
                 if a[0] in RUN or b[0] in RUN:
@@ -413,7 +420,7 @@ class Eq:
                     break
                 if k=='resl': i=ao[0]; j=bo[0]; continue
                 raise Bad(k)
-    def new(s,n=0): return {'q':[],'ver':n,'mem':n,'no':n,'stmt':None}
+    def new(s,n=0): return {'q':[],'ver':n,'mem':n,'no':n,'own':{},'stmt':None}
     def peek(s,st): x=copy(st); x['q']=[]; return x
     def kind(s,x,y):
         """could these two conditions be the same one? the values are settled when all ways are known"""
@@ -425,7 +432,7 @@ class Eq:
             if v[0]=='bin' and v[1] in CMP and v[3] in(('n',0),) and v[1]=='<>': return c(v[2])
             if v[0]=='bin' and v[1]=='=' and v[3]==('n',0): return ('not',)+c(v[2])
             if v[0]=='bin' and v[1]=='=' and v[3]==('n',-1): return c(v[2])
-            return (v[1],) if v[0]=='bin' and v[1] in CMP else ('v',)
+            return (v[1],) if v[0]=='bin' and v[1] in CMP or v[0]=='bin' and v[1] in('and','or') else ('v',)
         a,b=c(x),c(y)
         if a==b: return 2
         if a[-1] in CMP and b[-1] in CMP and len(a)==len(b): return 2 if SWAP.get(a[-1],a[-1])==b[-1] and a[-1]==b[-1] else 1 if SWAP.get(a[-1],a[-1])==b[-1] or {a[-1],b[-1]} in({'<','<='},{'>','>='}) or {SWAP.get(a[-1],''),b[-1]} in({'<','<='},{'>','>='}) else 0
@@ -567,11 +574,13 @@ class Eq:
         wb={k:v for k,v in eb.items() if s.shared(True,k) and k!=s.B.name and v!=('in',k)}
         s.obl.append((('left',tuple(sorted(wa.items(),key=repr))),('left',tuple(sorted(wb.items(),key=repr))),'the shared variables it writes are different')) if wa or wb else None
 
+def truth(x): return x[0]=='not' and truth(x[1]) or x[0]=='bin' and (x[1] in NEG or x[1] in('and','or') and truth(x[2]) and truth(x[3]))
 def opposite(x):
     if x[0]=='not': return x[1]
     if x[0]=='bin' and x[1] in NEG: return ('bin',NEG[x[1]])+x[2:]
+    if x[0]=='bin' and x[1] in('and','or') and truth(x[2]) and truth(x[3]): return ('bin','or' if x[1]=='and' else 'and',opposite(x[2]),opposite(x[3]))
     return ('not',x)
-def copy(st): x=dict(st); x['q']=list(st['q']); return x
+def copy(st): x=dict(st); x['q']=list(st['q']); x['own']=dict(st['own']); return x
 def strip(e):
     while e[0]=='conv': e=e[2]
     return e

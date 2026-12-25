@@ -88,8 +88,9 @@ export function walk(e: E, f: (e: E) => void) { f(e); for (const x of kids(e)) w
 export function some(e: E, f: (e: E) => boolean): boolean { return f(e) || kids(e).some(x => some(x, f)); }
 
 /** Does working this out do anything, or read anything that another statement could change? */
-export const calls = (e: E) => some(e, x => x.k === 'mem' || x.k === 'call' && !PURE.has(x.f) || x.k === 'new');
+export const calls = (e: E) => some(e, x => x.k === 'mem' || x.k === 'call' && !PURE.has(x.f) && !((x as { key?: number }).key === undefined && PURE_TEXT.test(x.f)) || x.k === 'new');
 export const fixed = (e: E) => !some(e, x => x.k !== 'i' && x.k !== 'f' && x.k !== 's' && x.k !== 'w' && x.k !== 'miss' && x.k !== 'bin' && x.k !== 'un' && x.k !== 'adr');
+const PURE_TEXT = /^(Left|Right|Mid|Trim|LTrim|RTrim|UCase|LCase|Asc|AscW|Chr|ChrW|Str|Val|Hex|Oct|Space|String|InStr|InStrRev|StrComp|Replace|StrReverse|RGB|QBColor|VarType|TypeName|IsNull|IsEmpty|IsNumeric|IsDate|IsArray|IsObject|IsError|IsMissing|Sin|Cos|Tan|Atn|Exp|Log|Sqr)\$?$/;
 const PURE = new Set(['CStr', 'CInt', 'CLng', 'CByte', 'CBool', 'CSng', 'CDbl', 'CCur', 'CDate', 'CVar', 'Len', 'LenB', 'Abs', 'Sgn', 'Int', 'Fix']);
 
 export const NOT: Record<string, string> = { '=': '<>', '<>': '=', '<': '>=', '>=': '<', '>': '<=', '<=': '>' };

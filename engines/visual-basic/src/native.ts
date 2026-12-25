@@ -9,7 +9,7 @@ import { decode } from './vblens/decoder.ts';
 import type { Insn, Operand } from './vblens/decoder.ts';
 import { BAD, BIN, CALL, F, I, STR, W, kids, map, negate, show, some, walk } from './ir.ts';
 import type { Block, E, S, T, Ty } from './ir.ts';
-import type { Proc, Program } from './project.ts';
+import type { Proc, Program, Shape } from './project.ts';
 import { TY, hex } from './project.ts';
 import { RTC } from './rtc.ts';
 import { CONV, Reader, WIDTH, classDisp, cmpMode } from './reader.ts';
@@ -22,7 +22,8 @@ import { printed } from './pcode.ts';
 /** What is known about a loaded pointer: `ptr` = it was read from the start of this object, so it may be the object's table; `pv` = it is the data pointer of this array. */
 interface Fact { ptr?: E; pv?: E; sure?: boolean }
 type X = E | { k: 'sp'; x: number; t?: Ty } | { k: 'imp'; n: string; t?: Ty } | { k: 'fsw'; a?: E; b?: E; t?: Ty } | { k: 'b1'; c: E; t?: Ty } | { k: 'hr'; t?: Ty };
-const REGS = ['eax', 'ecx', 'edx', 'ebx', 'esi', 'edi'];
+const BYTES: Record<string, number> = { UI1: 1, I2: 2, Bool: 2, I4: 4, R4: 4, Str: 4, Obj: 4, R8: 8, Cy: 8, Date: 8, Var: 16 };
+const REGS = ['eax', 'ecx', 'edx', 'ebx', 'esi', 'edi', 'ebp'];
 type Fl = { k: 'cmp'; a: E; b: E } | { k: 'test'; a: E; b: E } | { k: 'res'; e: E } | { k: 'neg'; e: E } | { k: 'fp'; a: E; b: E; mask: number } | { k: 'none' } | { k: 'hr' };
 const CC: Record<string, string> = { e: '=', z: '=', ne: '<>', nz: '<>', l: '<', ge: '>=', le: '<=', g: '>', b: '<', ae: '>=', be: '<=', a: '>', s: '<', ns: '>=' };
 const VOP: Record<string, string> = { Add: '+', Sub: '-', Mul: '*', Div: '/', Idiv: '\\', Mod: 'Mod', Pow: '^', And: 'And', Or: 'Or', Xor: 'Xor', Eqv: 'Eqv', Imp: 'Imp', Cat: '&', Like: 'Like', LikeVar: 'Like', CmpEq: '=', CmpNe: '<>', CmpLt: '<', CmpLe: '<=', CmpGt: '>', CmpGe: '>=' };
@@ -46,7 +47,9 @@ export function routinesOf(P: Program): Map<Proc, Flow> {
   // Routines nothing calls directly: they stand between the end of one routine and the start of the next.
   const tables = new Set<number>();
   const reach = (s: number, end: number): number => { try { const f = new Tracer(P, s, end, () => 0, () => undefined, new Map()).run(); let m = s; for (const b of f.blocks.values()) for (const i of b.ins) m = Math.max(m, i.va + i.len); return m; } catch { return s + 1; } };
-  const sound = (s: number, end: number): boolean => { try { const f = new Tracer(P, s, end, () => 0, () => undefined, new Map()).run(); return !f.why.some(w => !w.startsWith('the stack')) && [...f.blocks.values()].some(b => b.end === 'ret' || b.end === 'dead') && f.blocks.size > 0; } catch { return false; } };
+  // the exit code of a routine reads through the frame that routine set up; a routine of its own sets one up first
+  const borrows = (s: number): boolean => { let va = s; for (let k = 0; k < 12 && img.isMapped(va); k++) { const i = decode(img.bytes, img.offsetOf(va), va), o = i.ops; if (i.bad || i.mn === 'push' && o[0].t === 'r' && R32[o[0].r!] === 'ebp') return false; if (o.some(x => x.t === 'm' && R32[x.base ?? ''] === 'ebp')) return true; if (o[0]?.t === 'r' && R32[o[0].r!] === 'ebp' || /^(ret|j|call)/.test(i.mn)) return false; va += i.len; } return false; };
+  const sound = (s: number, end: number): boolean => { if (borrows(s)) return false; try { const f = new Tracer(P, s, end, () => 0, () => undefined, new Map()).run(); if (!f.framed && [...f.blocks.values()].some(b => b.ins.some(i => i.mn === 'mov' && i.ops[0].t === 'r' && R32[i.ops[0].r!] === 'esp' && i.ops[1].t === 'r' && R32[i.ops[1].r!] === 'ebp'))) return false; return !f.why.some(w => !w.startsWith('the stack')) && [...f.blocks.values()].some(b => b.end === 'ret' || b.end === 'dead') && f.blocks.size > 0; } catch { return false; } };
   let at = lo; const done = new Set<number>();
   while (at < hi) {
     const known = [...starts].filter(s => s >= at).sort((a, b) => a - b)[0] ?? hi;
@@ -82,7 +85,7 @@ export function routinesOf(P: Program): Map<Proc, Flow> {
   // a Declare always takes the same number of arguments: the fewest that ever wait for it
   const seen = new Map<string, number[]>();
   const all = [...P.procs.values()].filter(q => inCode(q.key));
-  const trace = (q: Proc, first: boolean): Flow => { try { return new Tracer(P, q.key, endOf.get(q.key) ?? hi, argsOf, n => w.decl.get(n), first ? seen : new Map()).run(); } catch (e) { return { blocks: new Map(), entry: q.key, why: [(e as Error).message], guard: new Map(), reserved: 0, handlers: [], made: [], argBytes: 0, calls: new Map() }; } };
+  const trace = (q: Proc, first: boolean): Flow => { try { return new Tracer(P, q.key, endOf.get(q.key) ?? hi, argsOf, n => w.decl.get(n), first ? seen : new Map()).run(); } catch (e) { return { blocks: new Map(), entry: q.key, why: [(e as Error).message], guard: new Map(), reserved: 0, framed: false, handlers: [], made: [], argBytes: 0, calls: new Map() }; } };
   for (const q of all) trace(q, true);
   for (const [n, L] of seen) w.decl.set(n, Math.min(...L));
   for (const q of all) w.flows.set(q, trace(q, false));
@@ -148,6 +151,7 @@ export class NReader extends Reader {
     this.result = this.w.result.get(proc.key); // where the routine keeps its result until it leaves
     const hidden = this.isObj ? (proc.isFunc ?? this.hasHidden()) : false;
     if (this.isObj && hidden) { this.isFunc = true; this.hiddenRet = 4 + f.argBytes; }
+    if (!this.isObj && !this.w.fnRet.has(proc.key) && proc.kind !== 'main') { const t = this.leavesValue(); if (t !== undefined) this.w.fnRet.set(proc.key, t); }
     if (!this.isObj && this.w.fnRet.has(proc.key)) this.isFunc = true;
     let off = this.isObj ? 0xc : 8;
     const a = proc.args, end = 8 + f.argBytes - (this.hiddenRet ? 4 : 0);
@@ -164,12 +168,27 @@ export class NReader extends Reader {
       else if (g?.k === 'sp') { this.classes.set(g.x, c.cls); this.types.set(g.x, 'Obj'); this.auto(this.slot(g.x), c.cls); }
     }
   }
+  /** A routine of a module that puts something in the result register on its way out, and does nothing else with it, is a function. */
+  private leavesValue(): Ty | undefined {
+    let t: Ty | undefined;
+    for (const b of this.f.blocks.values()) {
+      if (b.end !== 'ret') continue;
+      let hit = false;
+      for (let k = b.ins.length - 2; k >= 0 && !hit; k--) {
+        const i = b.ins[k], d = i.ops[0], eax = (o: Operand) => o.t === 'r' && R32[o.r!] === 'eax' || o.t === 'm' && (R32[o.base ?? ''] === 'eax' || R32[o.idx ?? ''] === 'eax');
+        if (/^(call|cdq|mul|div|idiv|cwd|cwde|fnstsw)$/.test(i.mn)) return undefined;
+        if (/^(mov|movsx|movzx|lea|xor|or|sbb)$/.test(i.mn) && d.t === 'r' && R32[d.r!] === 'eax') { hit = true; t ??= d.sz === 2 ? 'I2' : d.sz === 1 ? 'UI1' : ''; } else if (i.ops.some(eax)) return undefined;
+      }
+      if (!hit) return undefined;
+    }
+    return t;
+  }
   /** Every place on the frame that is written, and how. */
   private scan() {
     for (const b of this.f.blocks.values()) for (const i of b.ins) {
       const o = i.ops[0];
-      if (i.mn === 'lea' && R32[i.ops[1].base ?? ''] === 'ebp' && !i.ops[1].idx) this.lent.add(i.ops[1].disp ?? 0);
-      if (o?.t === 'm' && R32[o.base ?? ''] === 'ebp' && !o.idx && !/^(cmp|test|push|fld|fcom|fild|fadd|fsub|fmul|fdiv|fi\w+)/.test(i.mn.replace(/^fist/, 'store')) && i.mn !== 'call') { this.written.add(o.disp ?? 0); this.stores.set(o.disp ?? 0, (this.stores.get(o.disp ?? 0) ?? 0) + 1); }
+      if (i.mn === 'lea' && this.ebp && R32[i.ops[1].base ?? ''] === 'ebp' && !i.ops[1].idx) this.lent.add(i.ops[1].disp ?? 0);
+      if (this.ebp && o?.t === 'm' && R32[o.base ?? ''] === 'ebp' && !o.idx && !/^(cmp|test|push|fld|fcom|fild|fadd|fsub|fmul|fdiv|fi\w+)/.test(i.mn.replace(/^fist/, 'store')) && i.mn !== 'call') { this.written.add(o.disp ?? 0); this.stores.set(o.disp ?? 0, (this.stores.get(o.disp ?? 0) ?? 0) + 1); }
     }
   }
   /** The last argument is the address of the result when the code only ever stores through it. */
@@ -179,14 +198,16 @@ export class NReader extends Reader {
     let r = false;
     if (f.argBytes >= 8 && this.proc.kind !== 'event') {
       let w = 0, other = 0;
-      for (const b of f.blocks.values()) b.ins.forEach((i, k) => {
-        const s = i.ops.find((o, j) => o.t === 'm' && R32[o.base ?? ''] === 'ebp' && !o.idx && o.disp === off && !(j === 0 && i.mn === 'mov'));
+      for (const b of f.blocks.values()) { let sp: number | undefined = b.esp; b.ins.forEach((i, k) => {
+        const at = sp;
+        if (i.mn === 'push') sp = sp === undefined ? sp : sp - 4; else if (i.mn === 'pop') sp = sp === undefined ? sp : sp + 4; else if (i.mn === 'call' || i.ops[0]?.t === 'r' && R32[i.ops[0].r!] === 'esp') sp = i.mn === 'sub' && i.ops[1].t === 'i' && sp !== undefined ? sp - i.ops[1].v! : undefined;
+        const s = i.ops.find((o, j) => o.t === 'm' && !o.idx && (R32[o.base ?? ''] === 'ebp' ? f.framed && o.disp === off : R32[o.base ?? ''] === 'esp' && at !== undefined && at + (o.disp ?? 0) === off) && !(j === 0 && i.mn === 'mov'));
         if (!s) return;
         if (i.mn !== 'mov' || i.ops[0].t !== 'r') { other++; return; }
         const g = R32[i.ops[0].r!]; let ok = false;
         for (let q = k + 1; q < Math.min(b.ins.length, k + 14); q++) { const n = b.ins[q]; if (n.ops[0]?.t === 'm' && R32[n.ops[0].base ?? ''] === g && !n.ops[0].idx && /^(mov|fstp?)$/.test(n.mn) && !(n.ops[1]?.t === 'r' && R32[n.ops[1].r!] === g)) { ok = true; break; } if (n.ops.some(o => o.t === 'r' && R32[o.r!] === g || o.t === 'm' && (R32[o.base ?? ''] === g || R32[o.idx ?? ''] === g))) break; }
         if (ok) w++; else other++;
-      });
+      }); }
       r = w > 0 && !other;
       if (!w && !other && this.w.maybe.get(this.proc.key)) r = true; // never touched here, and every caller gives it a fresh place: a function that returns nothing
     }
@@ -255,6 +276,7 @@ export class NReader extends Reader {
       // the test at the end reads what was there before these were written
       if (b.t.k === 'if' || b.t.k === 'on') { const c = b.t.k === 'if' ? b.t.c : b.t.e; const late = b.s.filter(s => s.k === 'set' && s.va === -1 && s.d.k === 'var') as Extract<S, { k: 'set' }>[]; if (late.some(s => reads(c, s.d))) { const t = this.tmp(c.t), at = b.s.findIndex(s => s.k === 'set' && s.va === -1); b.s.splice(at, 0, { k: 'set', d: t, e: c, va: -2 }); if (b.t.k === 'if') b.t.c = t; else b.t.e = t; } }
     }
+    for (const [k, t] of this.tables) this.tables.set(k, { ...t, e: fix(t.e) });
     this.untable(result);
     for (const g of this.given) if (!this.stores.get(g)) { this.temps.add(g); this.sure.add(g); }
     for (const g of this.freed) if (g < 0) { this.temps.add(g); this.sure.add(g); }
@@ -262,6 +284,7 @@ export class NReader extends Reader {
     const top = Math.max(-0x100000, ...[...this.freed, ...this.outs].filter(g => g < 0));
     const all = new Set<number>(); for (const b of result) for (const s of b.s) if (s.k === 'set' && s.d.k === 'var' && s.d.slot !== undefined && s.d.slot < top) all.add(s.d.slot);
     for (const g of all) { this.temps.add(g); if (!this.taken.has(g)) this.sure.add(g); }
+    if (this.result !== undefined) { this.temps.delete(this.result); this.sure.delete(this.result); } // what the caller gets is never a helper
     return { blocks: result, entry: f.entry, why: this.why, result: this.result, names: this.names, types: this.types, decl: this.decl, temps: this.temps, sure: this.sure, handlers: roots.slice(1), isFunc: this.isFunc };
   }
 
@@ -270,7 +293,7 @@ export class NReader extends Reader {
     if (v.k === 'sp' || v.k === 'imp') return true;
     if (v.k === 'fsw' || v.k === 'b1' || v.k === 'hr') return false;
     if ((v as { ptr?: E }).ptr?.k === 'var' && ((v as { ptr: { slot?: number } }).ptr.slot) === 8 && this.isObj) return true; // the table of the object itself never changes
-    return !some(v.k === 'adr' && v.e.k === 'var' && v.e.slot !== undefined && v.e.slot >= 8 && v.e.slot < 4000 && !this.written.has(v.e.slot) ? I(0) : v, x => !(x.k === 'i' || x.k === 'f' || x.k === 's' || x.k === 'w' || x.k === 'var' && (x.slot === 8 && this.isObj || x.slot !== undefined && x.slot > 8 && x.slot < 5000 && !this.written.has(x.slot) && !this.byref.has(x.slot))));
+    return !some(v.k === 'adr' && v.e.k === 'var' && v.e.slot !== undefined && v.e.slot >= 8 && v.e.slot < 4000 && !this.written.has(v.e.slot) ? I(0) : v, x => !(x.k === 'i' || x.k === 'f' || x.k === 's' || x.k === 'w' || x.k === 'var' && (x.slot === 8 && this.isObj || x.slot !== undefined && x.slot > 8 && x.slot < 4000 && !this.written.has(x.slot) && !this.byref.has(x.slot))));
   }
 
   private block(b: NB, regs: Record<string, X | undefined>, ps: number[]): Block {
@@ -313,7 +336,7 @@ export class NReader extends Reader {
     const t = this.w.fnRet.get(this.proc.key);
     const v = t === 'R8' || t === 'R4' ? this.fp.pop() : this.regs.eax && this.plain(this.regs.eax);
     if (v?.k === 'var' && v.slot !== undefined && v.slot < 0 && v.slot > -4000) this.w.result.set(this.proc.key, v.slot);
-    if (v) this.set({ k: 'var', n: this.proc.name, t: t ?? v.t }, v, { obj: v.t === 'Obj' });
+    if (v) this.set({ k: 'var', n: this.proc.name, t: t || v.t }, v, { obj: v.t === 'Obj' });
   }
   tables = new Map<number, { e: E; to: number[] }>();
   /** A jump through a table is a choice between numbers: written as one test after the other, which Select Case then takes together. */
@@ -386,12 +409,12 @@ export class NReader extends Reader {
     if (!o.base && !o.idx) return I((o.disp ?? 0) | 0);
     let v: X | undefined;
     const add = (a: X | undefined, b: X, c = 1): X => { if (c !== 1) b = this.mul(this.num(b), c); if (!a) return b; if (a.k === 'sp' && b.k === 'i') return { k: 'sp', x: a.x + b.v }; if (b.k === 'sp' && a.k === 'i') return { k: 'sp', x: b.x + a.v }; if (a.k === 'i' && b.k === 'i') return I((a.v + b.v) | 0); return sum(this.num(a), this.num(b)); };
-    if (o.base) { const r = R32[o.base]; v = r === 'esp' ? { k: 'sp', x: this.esp } : r === 'ebp' ? this.cur.regs.get('ebp')?.k === 'sp' || this.ebp ? { k: 'sp', x: 0 } : this.regs.ebp ?? { k: 'sp', x: 0 } : this.reg(r); }
+    if (o.base) { const r = R32[o.base]; v = r === 'esp' ? { k: 'sp', x: this.esp } : r === 'ebp' && this.ebp ? { k: 'sp', x: 0 } : this.reg(r); }
     if (o.idx) v = add(v, this.reg(R32[o.idx]), o.sc ?? 1);
     if (o.disp) v = add(v, I(o.disp));
     return v!;
   }
-  ebp = true;
+  get ebp(): boolean { return this.f.framed; }
   num(v: X): E { return v.k === 'sp' ? { k: 'adr', e: this.place(v.x) } : v.k === 'b1' || v.k === 'imp' || v.k === 'fsw' || v.k === 'hr' ? this.plain(v) : v; }
   mul(e: E, c: number): E { return e.k === 'i' ? I(Math.imul(e.v, c)) : { k: 'bin', op: '*', l: e, r: I(c), t: 'I4' }; }
 
@@ -421,13 +444,15 @@ export class NReader extends Reader {
   element(a: E, sz: number, t: Ty): E | undefined {
     const ts = terms(a);
     if (!ts) return undefined;
-    const isPart = (e: E, off: number) => e.k === 'fld' && e.n === `f_${hex(off)}` ? e.o : e.k === 'var' && e.slot !== undefined && e.slot < 0 && this.arrays.has(e.slot - off) ? { k: 'var', n: `var_${hex(-(e.slot - off))}`, slot: e.slot - off } as E : undefined;
+    const isPart = (e: E, off: number) => e.k === 'fld' && e.n === `f_${hex(off)}` && e.o.k !== 'ix' ? e.o : e.k === 'var' && e.slot !== undefined && e.slot < 0 && this.arrays.has(e.slot - off) ? { k: 'var', n: `var_${hex(-(e.slot - off))}`, slot: e.slot - off } as E : undefined;
     let d: E | undefined; const rest: Term[] = [];
     const many = ts.t.filter(q => q.f.length).length > 1;
     // of several plain parts, the data pointer is the one read from a description of an array
     const plainParts = ts.t.filter(q => q.c === 1 && q.f.length === 1 && (q.f[0] as Fact).pv), chosen = plainParts.find(q => (q.f[0] as Fact).sure) ?? (plainParts.length === 1 ? plainParts[0] : plainParts.find(q => !this.isIndex(q.f[0])));
     for (const q of ts.t) { const D = !d && many && q === chosen ? (q.f[0] as Fact).pv : !d && q.c === 1 && q.f.length === 1 ? isPart(q.f[0], 0xc) : undefined; if (D) d = D; else rest.push(q); }
     if (!d) return undefined;
+    const fixed = this.shapeOf(d);
+    if (fixed) return this.fixedElement(d, fixed, rest, ts.k, t);
     const name = show(d), same = (e: E, off: number) => { const D = isPart(e, off); return !!D && show(D) === name; };
     // split by the lengths of the lower dimensions
     const dim = new Map<number, Term[]>();
@@ -452,13 +477,45 @@ export class NReader extends Reader {
     if (field || this.recs.has(show(arr))) { this.recs.add(show(arr)); return { k: 'fld', o: el, n: `f_${hex(field)}`, t }; }
     field = 0; return el;
   }
+  /** The shape of an array of fixed size. */
+  private shapeOf(d: E): Shape | undefined {
+    const z = (d.k === 'adr' ? d.e : d) as E & { me?: number; ga?: number; slot?: number };
+    if (z.k !== 'var') return undefined;
+    return z.me !== undefined ? this.own?.fixed.get(z.me) : z.ga !== undefined ? this.P.fixedAt.get(z.ga) : z.slot !== undefined ? this.shapes.get(z.slot) : undefined;
+  }
+  shapes = new Map<number, Shape>();
+  /** The compiler has folded all indexes into one sum; the shape of the array says which part belongs to which index. */
+  private fixedElement(d: E, q: Shape, rest: Term[], k: number, t: Ty): E | undefined {
+    const S = q.size, step = [1]; for (const x of q.dims) step.push(step[step.length - 1] * x.n);
+    const nd = q.dims.length, ix: (E | undefined)[] = q.dims.map(() => undefined), wide = (n: number) => ((n % S) + S) % S;
+    for (const x of rest) {
+      let c = x.c / S, v: E = x.f.length ? x.f.reduce((a, b) => BIN('*', a, b, 'I4')) : I(1);
+      if (c % 1) { if (nd > 1) return undefined; v = BIN('\\', Math.abs(x.c) === 1 ? v : BIN('*', v, I(Math.abs(x.c)), 'I4'), I(S), 'I4'); c = Math.sign(c); }
+      let j = nd - 1; while (j > 0 && c % step[j]) j--;
+      c /= step[j]; if (Math.abs(c) !== 1) v = BIN('*', v, I(Math.abs(c)), 'I4');
+      const o = ix[j]; ix[j] = !o ? (c < 0 ? { k: 'un', op: '-', e: v } : v) : BIN(c < 0 ? '-' : '+', o, v, 'I4');
+    }
+    const field = wide(k);
+    // the constant part: the lower bounds and whatever number was added to an index
+    let left = (k - field) / S + q.dims.reduce((a, x, j) => a + x.lb * step[j], 0);
+    const add = q.dims.map((x, j) => {
+      if (j === nd - 1) return left;
+      let c = ((left % x.n) + x.n) % x.n;
+      if (ix[j]) { if (c > x.n / 2) c -= x.n; } else while (c < x.lb) c += x.n;
+      left = (left - c) / x.n; return c;
+    });
+    const i = ix.map((e, j) => (!e ? I(add[j]) : add[j] ? BIN(add[j] < 0 ? '-' : '+', e, I(Math.abs(add[j])), 'I4') : e));
+    const arr = this.val(d), el: E = { k: 'ix', a: arr, i, t };
+    if (field || this.recs.has(show(arr))) { this.recs.add(show(arr)); return { k: 'fld', o: el, n: `f_${hex(field)}`, t }; }
+    return el;
+  }
   /** A variable that is counted with somewhere in the routine is an index, not a pointer. */
   private isIndex(e: E): boolean { return e.t === 'I2' || e.t === 'UI1' || e.k === 'var' && (e as { me?: number }).me !== undefined && !!this.own?.vars.has((e as { me: number }).me); }
   /** The size of one element, when a ReDim, a fixed declaration or the argument list says it. */
   private elem(d: E): number {
     const a = d.k === 'adr' ? d.e : d, n = show(a), local = a.k === 'var' && a.slot !== undefined;
     const p = a.k === 'var' && a.slot !== undefined && a.slot >= 8 ? this.proc.args?.find(x => x.n === a.n && x.ary) : undefined;
-    if (p && TY[p.t]) return { UI1: 1, I2: 2, Bool: 2, I4: 4, R4: 4, Str: 4, Obj: 4, R8: 8, Cy: 8, Date: 8, Var: 16 }[TY[p.t] as 'I4'] ?? 0;
+    if (p && TY[p.t]) return BYTES[TY[p.t]] ?? 0;
     return this.w.sizes.get((local ? this.proc.key + ':' : '') + n) ?? 0;
   }
   private learn(d: E, n: number) { const a = d.k === 'adr' ? d.e : d; if (n > 0 && n < 0x10000) this.w.sizes.set((a.k === 'var' && a.slot !== undefined ? this.proc.key + ':' : '') + show(a), n); }
@@ -497,7 +554,7 @@ export class NReader extends Reader {
     const e = this.lv(a, sz, false, sz === 4 && t === 'I4' ? '' : t)!;
     const { b, c } = a.k === 'i' ? { b: undefined, c: 1 } : split(a as E);
     if (b && c === 0 && sz === 4 && e.k !== 'bad') (e as Fact).ptr = b.k === 'adr' ? b.e : b; // it may turn out to be the table of an object
-    if (sz === 4 && e.k !== 'bad') { const z = e as E & { me?: number; ga?: number }; if (e.k === 'fld' && e.n === 'f_C') (e as Fact).sure = true; const D = e.k === 'fld' && e.n === 'f_C' ? e.o : z.me !== undefined && this.own?.vars.has(z.me - 0xc) ? undefined : z.me !== undefined && z.me >= 0x40 ? this.mine(z.me - 0xc, '') : z.ga !== undefined ? this.global(z.ga - 0xc, '') : undefined; if (D) (e as Fact).pv = D; }
+    if (sz === 4 && e.k !== 'bad') { const z = e as E & { me?: number; ga?: number }; const head = e.k === 'fld' && e.n === 'f_C' && e.o.k !== 'ix'; if (head) (e as Fact).sure = true; const D = head ? (e as Extract<E, { k: 'fld' }>).o : z.me !== undefined && this.own?.fixed.has(z.me - 0xc) ? this.mine(z.me - 0xc, '') : z.ga !== undefined && this.P.fixedAt.has(z.ga - 0xc) ? this.global(z.ga - 0xc, '') : undefined; if (D && e.k === 'var') (e as Fact).sure = true; if (D) (e as Fact).pv = D; }
     return e;
   }
   writable(a: number): boolean { const s = this.img.sectionOf(a); return !s || !!(s.characteristics & 0x80000000); }
@@ -508,7 +565,7 @@ export class NReader extends Reader {
     if (o.t === 'm') return this.load(o, t ?? (o.sz === 1 ? 'UI1' : o.sz === 2 ? 'I2' : 'I4'));
     const r = R32[o.r!];
     if (r === 'esp') return { k: 'sp', x: this.esp };
-    if (r === 'ebp') return this.ebp ? { k: 'sp', x: 0 } : this.regs.ebp ?? { k: 'sp', x: 0 };
+    if (r === 'ebp' && this.ebp) return { k: 'sp', x: 0 };
     return this.reg(r);
   }
 
@@ -571,7 +628,7 @@ export class NReader extends Reader {
   put(o: Operand, v: X | undefined) {
     const r = R32[o.r!]; if (!r) return;
     if (r === 'esp') { if (v?.k === 'sp') this.esp = v.x; else this.bad(`the stack is changed in an unknown way at ${hex(this.va)}`); if (this.esp > this.low) this.low = this.esp; return; }
-    if (r === 'ebp') { if (v?.k !== 'sp') { this.ebp = false; this.regs.ebp = v; } return; }
+    if (r === 'ebp' && this.ebp) return;
     this.gone.delete(r);
     if (o.r!.length === 2 && 'ah bh ch dh'.includes(o.r!) && v) { this.regs[r] = this.bad(`half a register is written at ${hex(this.va)}`); return; }
     this.regs[r] = v;
@@ -646,7 +703,7 @@ export class NReader extends Reader {
       case 'leave': this.esp = 4; this.low = 4; return;
       case 'ret': return;
       case 'mov': {
-        if (p.t === 'r') { if (R32[p.r!] === 'ebp' && q.t === 'r' && R32[q.r!] === 'esp') { this.low = this.esp; return; } const v = this.get(q); this.put(p, p.sz < 4 ? this.part(p, v) : v); if (R32[p.r!] === 'esp') this.low = this.esp; return; }
+        if (p.t === 'r') { if (this.ebp && R32[p.r!] === 'ebp' && q.t === 'r' && R32[q.r!] === 'esp') { this.low = this.esp; return; } const v = this.get(q); this.put(p, p.sz < 4 ? this.part(p, v) : v); if (R32[p.r!] === 'esp') this.low = this.esp; return; }
         if (q.t === 'r' && R32[q.r!] === 'esp') { const a = this.addr(p); if (a.k === 'sp' && a.x < 0 && this.f.reserved) return; }
         return this.store(p, this.get(q), p.sz === 2 ? 'I2' : p.sz === 1 ? 'UI1' : 'I4', entry);
       }
@@ -663,7 +720,7 @@ export class NReader extends Reader {
         const a = this.get(p);
         if (a.k === 'fsw' && q.t === 'i') { const m = p.r === 'ah' ? q.v! : q.v! >> 8; this.fl = a.a && m ? { k: 'fp', a: a.a, b: a.b!, mask: m } : { k: 'hr' }; return; }
         if (a.k === 'hr') { this.fl = { k: 'hr' }; return; }
-        if (a.k === 'b1' || a.k === 'imp' || a.k === 'sp') { this.fl = { k: 'test', a: this.num(a), b: this.num(a) }; return; }
+        if (a.k === 'b1' || a.k === 'imp' || a.k === 'sp') { const b = this.get(q); this.fl = { k: 'test', a: this.num(a), b: this.num(b) }; return; }
         this.fl = { k: 'test', a: this.cv(p, q), b: this.cv(q, p) }; return;
       }
       case 'xor': case 'sub': case 'sbb': case 'add': case 'adc': case 'and': case 'or': case 'imul': case 'shl': case 'sal': case 'shr': case 'sar': return this.arith(i, entry);
@@ -931,7 +988,7 @@ export class NReader extends Reader {
     if (obj && !me) me = this.val(this.pop());
     const n = bytes - (obj ? 4 : 0);
     let a: E[] = [];
-    if (q.args) { for (const x of q.args) a.push(x.ref || x.ary ? this.pop() : this.take(4 * (WIDTH[TY[x.t] ?? ''] ?? 1))[0]); const used = q.args.reduce((s, x) => s + (x.ref || x.ary ? 4 : 4 * (WIDTH[TY[x.t] ?? ''] ?? 1)), 0); for (let k = used; k < n; k += 4) a.push(this.pop()); }
+    if (q.args) { for (const x of q.args) a.push(x.ary ? this.sized(this.pop(), x.t) : x.ref ? this.pop() : this.take(4 * (WIDTH[TY[x.t] ?? ''] ?? 1))[0]); const used = q.args.reduce((s, x) => s + (x.ref || x.ary ? 4 : 4 * (WIDTH[TY[x.t] ?? ''] ?? 1)), 0); for (let k = used; k < n; k += 4) a.push(this.pop()); }
     else for (let k = 0; k < n; k += 4) a.push(this.pop());
     let ret: E | undefined;
     const fn = obj ? q.isFunc ?? this.hiddenOf(q) : a.length > 0 && this.isOut(a[0]) && !q.args && this.firstIsResult(q);
@@ -950,6 +1007,7 @@ export class NReader extends Reader {
     const r = this.act({ ...e, t: this.w.fnRet.get(q.key) ?? '', key: q.key } as E); this.regs.eax = r; this.gone.delete('eax'); this.lastFn = { key: q.key, e: r }; this.watch = { key: q.key, n: (r as { n: string }).n };
   }
   watch?: { key: number; n: string };
+  private sized(a: E, t: string): E { const w = BYTES[TY[t] ?? '']; if (w) { const d = a.k === 'adr' ? a.e : a; if (d.k === 'var') this.learn(d, w); } return a; }
   private hiddenOf(q: Proc): boolean { const f = this.w.flows.get(q); if (!f) return false; const h = this.w.hidden.get(q.key); if (h !== undefined) return h; const r = new NReader(this.P, q, f, this.recs); return this.w.hidden.get(q.key) ?? r.isFunc; }
   private firstIsResult(q: Proc): boolean { return this.w.fnRet.get(q.key) === 'Var'; }
 
@@ -997,7 +1055,7 @@ export class NReader extends Reader {
     if (/^VarSet(Obj|Var|Unk)(Addref)?$/.test(r) || /^Varg(Obj|Unk)(Addref)?$/.test(r)) { const two = r.startsWith('VarSet'), d = two ? this.raw() : adrOf(ecx), sx = two ? this.raw() : adrOf(edx), v = /Var$|VarAddref/.test(r) ? V(sx) : this.val(this.plain(sx)); this.retOr(lval(d), v, 'Var', true); this.mark(d); this.done(d); return fin(); }
     if (/^Var(g?)Var(g?)(Nofree|Ref)?$/.test(r) || r === 'VargVar' || r === 'VarVargNofree' || r === 'VargVarRef') { const v = adrOf(edx); this.done(v); return fin(); }
     if ((m = /^Var(Text)?(Add|Sub|Mul|Div|Idiv|Mod|Pow|And|Or|Xor|Eqv|Imp|Cat|LikeVar|Like|Cmp(?:Eq|Ne|Lt|Le|Gt|Ge))$/.exec(r))) { const d = this.pop(), b = V(this.raw()), a = V(this.raw()), op = VOP[m[2]]; const e: E = m[1] ? this.textCmp(op, a, b) : BIN(op, a, b, 'Var'); this.giveV(d, m[2] === 'Like' ? BIN('Like', a, b, 'Bool') : e); this.done(this.spOf(d)); return fin(); }
-    if ((m = /^Var(Text)?Tst(Eq|Ne|Lt|Le|Gt|Ge)$/.exec(r))) { const b = V(this.raw()), a = V(this.raw()), op = VOP['Cmp' + m[2]]; pure({ ...(m[1] ? this.textCmp(op, b, a) : BIN(op, b, a, 'Bool')), t: 'Bool' } as E); return fin(); }
+    if ((m = /^Var(Text)?Tst(Eq|Ne|Lt|Le|Gt|Ge)$/.exec(r))) { const b = V(this.raw()), a = V(this.raw()), op = VOP['Cmp' + m[2]]; pure({ ...(m[1] ? this.textCmp(op, a, b) : BIN(op, a, b, 'Bool')), t: 'Bool' } as E); return fin(); }
     if ((m = /^Var(Not|Neg|Abs|Int|Fix|Sgn)$/.exec(r))) { const d = this.pop(), v = V(this.raw()); this.giveV(d, m[1] === 'Not' ? { k: 'un', op: 'Not', e: v, t: 'Var' } : m[1] === 'Neg' ? { k: 'un', op: '-', e: v, t: 'Var' } : CALL(m[1], [v], 'Var')); this.done(this.spOf(d)); return fin(); }
     if (r === 'VarErrI4') { const d = this.pop(), v = this.pop(); this.giveV(d, CALL('CVErr', [v], 'Var')); this.done(this.spOf(d)); return fin(); }
     if (r === 'VarDateVar') { const d = this.pop(), v = V(this.raw()); this.giveV(d, CALL('CDate', [v], 'Var')); this.done(this.spOf(d)); return fin(); }
@@ -1109,6 +1167,7 @@ export class NReader extends Reader {
     const at = D.v >>> 0, nd = this.img.u16(at);
     this.learn(this.slot(d.x), this.img.u32(at + 4));
     if (nd === 1) this.lbounds.set(show(this.slot(d.x)), this.img.i32(at + 0x14));
+    const q = this.P.shape(at); if (q) this.shapes.set(d.x, q);
   }
   rtc(n: string, start: number) {
     if (n === 'rtDecFromVar') { const v = this.variant(this.raw()), d = this.pop(); this.giveV(d, CALL('CDec', [v], 'Var')); return this.done(); }

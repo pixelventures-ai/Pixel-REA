@@ -6,7 +6,7 @@ import { PReader, findFunctions } from './pcode.ts';
 import { tidy } from './tidy.ts';
 import { shape } from './shape.ts';
 import { write } from './write.ts';
-import type { Proc } from './project.ts';
+import type { Obj, Proc } from './project.ts';
 import { NReader, routinesOf } from './native.ts';
 import { finish } from './finish.ts';
 
@@ -49,6 +49,14 @@ export function fileFor(name: string, index: number, ext: string, used: Set<stri
   return f;
 }
 
+/** The fixed arrays an object declares. */
+function fixedLines(P: Program, o: Obj): string[] {
+  return [...o.fixed].map(([off, q]) => {
+    const v = o.vars.get(off), n = v?.n ?? P.globals.get(o.o.modulePublicVA + off)?.n ?? `${o.o.kind === 'Module' ? 'g' : 'm'}_${off.toString(16).toUpperCase()}`;
+    return `${v ? 'Public' : 'Private'} ${n}(${q.dims.map(d => `${d.lb} To ${d.lb + d.n - 1}`).join(', ')})${q.vt ? ` As ${q.vt}` : ` ' records of ${q.size} bytes`}`;
+  });
+}
+
 export function writeAll(src: string, out: string): Program {
   const P = new Program(new Uint8Array(readFileSync(src)));
   mkdirSync(out, { recursive: true });
@@ -57,7 +65,7 @@ export function writeAll(src: string, out: string): Program {
   for (const o of P.objs) {
     const list = [...text].filter(([q]) => q.obj === o.o.index).sort((a, b) => a[0].order - b[0].order);
     const ext = { Form: 'frm', MDIForm: 'frm', Module: 'bas', Class: 'cls', UserControl: 'ctl', PropertyPage: 'pag', UserDocument: 'dob', Designer: 'dsr' }[o.o.kind];
-    writeFileSync(join(out, fileFor(o.o.name, o.o.index, ext, used)), [(o.form?.frm ?? '').replace(/\r\n/g, '\n').replace(/Attribute VB_Name = .*\n?/, ''), `Attribute VB_Name = "${o.o.name}"`, '', ...[...o.vars.values()].map(v => `Public ${v.n} As ${v.cls ?? v.t}`), '', ...list.flatMap(([, t]) => [...t, ''])].join('\n'));
+    writeFileSync(join(out, fileFor(o.o.name, o.o.index, ext, used)), [(o.form?.frm ?? '').replace(/\r\n/g, '\n').replace(/Attribute VB_Name = .*\n?/, ''), `Attribute VB_Name = "${o.o.name}"`, '', ...[...o.vars.values()].filter(v => !o.fixed.has(v.off)).map(v => `Public ${v.n} As ${v.cls ?? v.t}`), ...fixedLines(P, o), '', ...list.flatMap(([, t]) => [...t, ''])].join('\n'));
   }
   return P;
 }

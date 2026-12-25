@@ -28,7 +28,10 @@ export interface Proc {
   order: number;
 }
 export interface PubVar { n: string; off: number; t: string; cls?: string }
+/** A fixed-size array: the size of an element and, for each dimension in the order of the source, its length and lower bound. */
+export interface Shape { size: number; vt: string; dims: { n: number; lb: number }[] }
 export interface Obj {
+  fixed: Map<number, Shape>; // offset of a variable -> the shape of the fixed array that stands there
   o: VBObject;
   base: number; // offset of the first slot of its own table
   slots: Map<number, { proc?: Proc; field?: number; how?: 'get' | 'let' | 'set' }>;
@@ -40,6 +43,8 @@ export interface Obj {
 
 export const TYPES: Record<number, string> = { 3: 'Boolean', 5: 'Byte', 6: 'Integer', 8: 'Long', 0xa: 'Single', 0xb: 'Double', 0xc: 'Date', 0xd: 'Currency', 0xf: 'Variant', 0x10: 'String', 0x13: '@own', 0x1b: 'Object', 0x1c: '@com', 0x1d: '@com', 0x1e: 'Long' };
 export const TY: Record<string, Ty> = { Boolean: 'Bool', Byte: 'UI1', Integer: 'I2', Long: 'I4', Single: 'R4', Double: 'R8', Date: 'Date', Currency: 'Cy', Variant: 'Var', String: 'Str', Object: 'Obj' };
+
+const VT: Record<number, string> = { 2: 'Integer', 3: 'Long', 4: 'Single', 5: 'Double', 6: 'Currency', 7: 'Date', 8: 'String', 9: 'Object', 11: 'Boolean', 12: 'Variant', 13: 'Object', 17: 'Byte' };
 
 export class Program {
   img: Image;
@@ -76,9 +81,35 @@ export class Program {
     }
   }
 
+  /** The description of a fixed array the program carries for the runtime. */
+  shape(at: number): Shape | undefined {
+    const { img } = this;
+    if (!img.isMapped(at) || !img.isMapped(at + 15)) return undefined;
+    const nd = img.u16(at), feat = img.u16(at + 2), size = img.u32(at + 4);
+    if (!nd || nd > 60 || !(feat & 0x10) || !size || size > 0x100000 || img.u32(at + 8) || img.u32(at + 12) || !img.isMapped(at + 16 + 8 * nd - 1)) return undefined;
+    const dims = Array.from({ length: nd }, (_, k) => ({ n: img.u32(at + 16 + 8 * k), lb: img.i32(at + 20 + 8 * k) })).reverse(); // the last dimension stands first
+    if (dims.some(d => !d.n || d.n > 0x7fffffff)) return undefined;
+    const vt = feat & 0x80 && img.isMapped(at + 19 + 8 * nd) ? VT[img.u16(at + 16 + 8 * nd)] ?? '' : '';
+    return { size, vt, dims };
+  }
+  private fixedArrays(r: Obj) {
+    const { img } = this, t = r.o.publicBytesVA;
+    if (!t || !img.isMapped(t) || !img.isMapped(t + 11)) return;
+    const end = t + img.u16(t);
+    for (let p = t + 12; p + 32 <= end && img.isMapped(p + 31); p += 4) {
+      if (img.u16(p + 2) !== 5 || img.u32(p + 4) || img.u32(p + 8) || img.u32(p + 12)) continue;
+      const q = this.shape(p + 16); if (!q) continue;
+      r.fixed.set(img.u16(p), q);
+      if (r.o.kind === 'Module' && r.o.modulePublicVA) this.fixedAt.set(r.o.modulePublicVA + img.u16(p), q);
+      p += 16 + 16 + 8 * q.dims.length + (q.vt ? 4 : 0) - 4;
+    }
+  }
+  fixedAt = new Map<number, Shape>(); // the same for the variables of standard modules, by address
+
   private object(o: VBObject): Obj {
     const { img } = this;
-    const r: Obj = { o, base: 0, slots: new Map(), vars: new Map(), iface: '', ctl: new Map() };
+    const r: Obj = { o, base: 0, slots: new Map(), vars: new Map(), fixed: new Map(), iface: '', ctl: new Map() };
+    this.fixedArrays(r);
     if (!o.optInfoVA) return r;
     const op = o.optInfoVA;
     r.base = (7 + img.u16(op + 0x2a)) * 4;
