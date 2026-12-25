@@ -362,4 +362,7 @@ export function libType(t: string): { ty: Ty; out: boolean; dw: number; cls?: st
   if (ty === 'Obj') return { ty, out: stars >= 2, dw: 1, cls: b === 'Imported' ? undefined : b };
   return { ty, out, dw: out ? 1 : ty === 'Var' ? 4 : ty === 'R8' || ty === 'Cy' || ty === 'Date' ? 2 : 1 };
 }
+/** What every control has from the form it stands on, whatever library it comes from (the numbers are Windows' own, in olectl.h). */
+const EXTENDER: Record<number, string> = { 0: 'Name', 1: 'Index', 3: 'Left', 4: 'Top', 5: 'Width', 6: 'Height', 7: 'Visible', 8: 'Parent', 9: 'DragMode', 0xa: 'DragIcon', 0xb: 'Tag', 0xe: 'TabStop', 0xf: 'TabIndex', 0x32: 'HelpContextID', 0x37: 'Default', 0x38: 'Cancel', 0x45: 'ToolTipText' };
+export const extender = (disp: number): string => ((disp >>> 0) - 0x80010000 >= 0 && EXTENDER[(disp >>> 0) - 0x80010000]) || `DispID_${hex(disp >>> 0)}`;
 export { hex };

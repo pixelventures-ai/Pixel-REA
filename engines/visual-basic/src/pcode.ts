@@ -9,7 +9,7 @@ import table from './vblens/data/pcode-opcodes.json' with { type: 'json' };
 import { BAD, BIN, CALL, F, I, STR, W, map, negate, show, walk } from './ir.ts';
 import type { Block, E, S, T, Ty } from './ir.ts';
 import type { Proc, Program } from './project.ts';
-import { TY, hex } from './project.ts';
+import { TY, extender, hex } from './project.ts';
 import { RTC } from './rtc.ts';
 import { CONV, Reader, WIDTH, classDisp, cmpMode } from './reader.ts';
 
@@ -642,7 +642,7 @@ export class PReader extends Reader {
       const disp = s32(w[k], w[k + 1]); k += 2;
       const cls = 'cls' in o ? o.cls : undefined;
       const c = cls ? this.P.iface(cls) && classDisp(cls, disp) : undefined;
-      name = c ?? (disp === 0 ? '' : `DispID_${disp}`);
+      name = c ?? (disp === 0 ? '' : extender(disp));
       if (!c && disp) this.note('some members of library objects are shown by number (DispID_..), because the library\'s own file is needed for the names');
     } else name = img.wstr(this.cp(w[k++]), 256);
     const n = call ? w[k++] : 0;

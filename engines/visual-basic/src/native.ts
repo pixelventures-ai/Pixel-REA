@@ -10,7 +10,7 @@ import type { Insn, Operand } from './vblens/decoder.ts';
 import { BAD, BIN, CALL, F, FLT, I, STR, W, kids, map, negate, show, some, walk } from './ir.ts';
 import type { Block, E, S, T, Ty } from './ir.ts';
 import type { Proc, Program, Shape } from './project.ts';
-import { TY, hex } from './project.ts';
+import { TY, extender, hex } from './project.ts';
 import { RTC } from './rtc.ts';
 import { CONV, Reader, WIDTH, classDisp, cmpMode } from './reader.ts';
 import { ARGS, CDECL, R32, Tracer } from './flow.ts';
@@ -444,7 +444,7 @@ export class NReader extends Reader {
     if (v.k === 'imp') return W(`AddressOf ${v.n}`);
     if (v.k === 'fsw' || v.k === 'hr') return I(0);
     if (v.k === 'b1') return { ...v.c, t: 'Bool' } as E;
-    if (v.k === 'i') { const s = this.text(v.v >>> 0); if (s) return s; if (arg) { const a = v.v >>> 0; if (a > this.img.imageBase + 0x1000 && this.img.isMapped(a)) { const q = this.P.procs.get(this.P.target(a)) ?? this.P.procs.get(a); return q ? W(`AddressOf ${q.name}`) : { k: 'adr', e: this.global(a, '') }; } } return v; }
+    if (v.k === 'i') { const s = this.text(v.v >>> 0); if (s) return s; if (arg) { const a = v.v >>> 0; if (a > this.img.imageBase + 0x1000 && (this.img.isMapped(a) || !!this.img.sectionOf(a) && this.writable(a))) { const q = this.P.procs.get(this.P.target(a)) ?? this.P.procs.get(a); return q ? W(`AddressOf ${q.name}`) : { k: 'adr', e: this.global(a, '') }; } } return v; }
     if (v.k === 'bin' && (v.op === '+' || v.op === '-')) { const l = this.lv(v, 4, true); if (l) return { k: 'adr', e: l }; }
     return v;
   }
@@ -621,7 +621,8 @@ export class NReader extends Reader {
 
   val(e: E | undefined): E { return super.val(e); }
   /** The storage a helper routine writes to: the address may wait in a register. */
-  into(e: E, t: Ty): E { return e.k === 'var' && (e.slot === 4000 || e.slot !== undefined && e.slot > 9000) ? this.at(e, 0, t) : this.val(e); }
+  arg(e: E): E { return super.arg(this.boxed(e)); }
+  into(e: E, t: Ty): E { if (e.k === 'i' && this.img.inImage(e.v) && this.writable(e.v >>> 0)) return this.global(e.v >>> 0, t); return e.k === 'var' && (e.slot === 4000 || e.slot !== undefined && e.slot > 9000) ? this.at(e, 0, t) : this.val(e); }
   at(p: E | undefined, off: number, t: Ty): E {
     // a few bytes further on from an element of plain values: another element
     if (p?.k === 'adr' && p.e.k === 'ix' && this.simple(p.e.a)) { const n = this.elem(p.e.a); if (n && off % n === 0) return { ...p.e, i: [off ? sum(p.e.i[0], I(off / n)) : p.e.i[0], ...p.e.i.slice(1)], t }; }
@@ -1135,7 +1136,7 @@ export class NReader extends Reader {
     if (a.length) a = this.spread(a);
     // raw bits handed over where the routine works with a Single
     const takes = this.w.takes.get(q.key); if (takes && !q.args) a = a.map((x, k) => (takes.get(k) === 'R4' ? this.asSingle(x) : x)); else if (q.args) a = a.map((x, k) => (q.args![k]?.t === 'Single' ? this.asSingle(x) : x));
-    a = a.map(x => this.arg(this.boxed(x)));
+    a = a.map(x => this.arg(x));
     const mine = !me || me.k === 'var' && me.slot === 8, other = q.obj !== this.proc.obj;
     const t = TY[q.ret ?? ''] ?? '';
     const e: E = me && !mine ? { k: 'mem', o: me, n: q.name, a, g: 'call', t } : CALL((other && !obj && target ? target.o.name + '.' : '') + q.name, a, t);
@@ -1352,7 +1353,7 @@ export class NReader extends Reader {
     const ox = this.raw(), o = vr ? this.variant(ox) : this.val(this.plain(ox, true));
     const mx = this.raw();
     let name = '?';
-    if (id) { const disp = mx.k === 'i' ? mx.v : NaN, cls = 'cls' in o ? o.cls : undefined, c = cls ? classDisp(cls, disp) : undefined; name = c ?? (disp === 0 ? '' : `DispID_${disp}`); if (!c && disp) this.note('some members of library objects are shown by number (DispID_..), because the library\'s own file is needed for the names'); }
+    if (id) { const disp = mx.k === 'i' ? mx.v : NaN, cls = 'cls' in o ? o.cls : undefined, c = cls ? classDisp(cls, disp) : undefined; name = c ?? (disp === 0 ? '' : extender(disp)); if (!c && disp) this.note('some members of library objects are shown by number (DispID_..), because the library\'s own file is needed for the names'); }
     else if (mx.k === 'i') name = this.img.wstr(mx.v >>> 0, 256); else this.bad(`a member at ${hex(this.va)} has no name`);
     const c = cd ? this.raw() : I(0), n = c.k === 'i' ? c.v : 0, a: E[] = [];
     if (/Named/.test(r)) this.bad(`a call with named arguments at ${hex(this.va)} is not understood`);

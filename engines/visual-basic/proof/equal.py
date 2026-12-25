@@ -22,7 +22,7 @@ class Eq:
     trace=False
     def __init__(s,src,rec,notes,decl):
         s.A,s.B=src,rec; rec.whole={m.group(1).lower() for l in rec.L for m in re.finditer(r'(?i)\b(var_[0-9a-f]+)\.f_',l)}; s.notes=notes; s.decl=decl; s.phi={}; s.bind={}; s.back={}; s.fields={}; s.inc={}; s.n=0; s.assume=set()
-        s.A.own=getattr(s.A,'own',set()); s.A.set=touched(s.A); s.until=time.process_time()+LIMIT; s.joinA=joins(src); s.joinB=joins(rec)
+        yesno(src); yesno(rec); s.A.own=getattr(s.A,'own',set()); s.A.set=touched(s.A); s.until=time.process_time()+LIMIT; s.joinA=joins(src); s.joinB=joins(rec)
     def note(s,x): s.notes[x]=s.notes.get(x,0)+1
     # ---- values ------------------------------------------------------------------------------------------
     def shared(s,rec,k):
@@ -63,7 +63,7 @@ class Eq:
                     p,f=p.rsplit('.',1)
                     if p in env: return ('part',env[p],q[len(p)+1:])
                 return ('in',q)
-            if k=='mem' and e[1][0]=='id' and e[1][1] in s.A.mods and e[2] in s.A.fn: return s.act(('call',('id',e[2]),()),rec,env,st)
+            if k=='mem' and e[1][0]=='id' and e[1][1] in s.A.mods and (e[2] in s.A.fn or rec and '_routine' in e[2]): return s.act(('call',('id',e[2]),()),rec,env,st)
             if k=='id' and e[1] in s.A.fn: return s.act(('call',e,()),rec,env,st)
             if k=='id': return ('nm',e[1]) if e[1] not in('rnd','timer','doevents','now','time','date','freefile') else s.act(('call',e,()),rec,env,st)
             return ('get',s.ev(e[1],rec,env,st),e[2],st['ver'])
@@ -76,7 +76,7 @@ class Eq:
                 if n in PURE and n not in s.A.fn: return ('call',('nm',n),tuple(s.ev(x,rec,env,st) for x in a))
                 if n not in s.A.fn and n not in judge.FUNCS and '_routine' not in n and not any(n in v for v in s.B.alias.values()): return ('get',('nm',n),'()',st['ver'],tuple(s.ev(x,rec,env,st) for x in a)) # one of a group of controls
                 return s.act(e,rec,env,st)
-            if f[0]=='mem' and f[1][0]=='id' and f[1][1] in s.A.mods and f[2] in s.A.fn: return s.act(('call',('id',f[2]),a),rec,env,st)
+            if f[0]=='mem' and f[1][0]=='id' and f[1][1] in s.A.mods and (f[2] in s.A.fn or rec and '_routine' in f[2]): return s.act(('call',('id',f[2]),a),rec,env,st)
             if f[0]=='mem' and s.key(f,rec,env) is None:
                 o=s.ev(f[1],rec,env,st); v=tuple(s.ev(x,rec,env,st) for x in a)
                 if st.get('stmt') is e or f[2] in METHODS: return s.event(('m',o,f[2],v),e,rec,env,st)
@@ -397,6 +397,11 @@ class Eq:
                     if k=='end': s.leave(ea,eb)
                     break
                 if k=='if':
+                    ca,cb=s.choice(A,i,ea,sa,False),s.choice(B,j,eb,sb,True)
+                    if ca and cb and len(ca[1])>1 and set(ca[1])==set(cb[1]) and list(ca[1])!=list(cb[1]):
+                        s.match(sa,sb,ea,eb); s.obl.append((ca[0],cb[0],'the value a choice is made on is different'))
+                        for z in ca[1]: work.append((ca[1][z],cb[1][z],dict(ea),dict(eb),copy(sa),copy(sb)))
+                        i,j=ca[2],cb[2]; continue
                     s.match(sa,sb,ea,eb)
                     z=opposite(x); t=(a,b)
                     lx,lz=s.like(x,y),s.like(z,y)
@@ -442,6 +447,24 @@ class Eq:
                     break
                 if k=='resl': i=ao[0]; j=bo[0]; continue
                 raise Bad(k)
+    def choice(s,g,i,env,st,rec):
+        """a row of tests of one value against numbers: the value, number -> way, and the way when none fits"""
+        sel,L=None,{}; J=s.joinB if rec else s.joinA; first=i
+        while True:
+            x,o=g.n[i]
+            if i!=first and i in J: break
+            if x[0]=='nop': i=o[0]; continue
+            if x[0]!='if': break
+            c=plain(s.ev(norm(x[1],g.env),rec,env,s.peek(st))); yes,no=o[0],o[1]
+            if c[0]=='all' and c[1]=='and': c=('all','or',tuple(opposite(z) for z in c[2])); yes,no=no,yes
+            t=list(c[2]) if c[0]=='all' else [c]
+            if len(t)==1 and t[0][0]=='bin' and t[0][1]=='<>': t=[('bin','=')+t[0][2:]]; yes,no=no,yes
+            if not all(z[0]=='bin' and z[1]=='=' and z[3][0]=='n' and (sel is None or z[2]==sel or z[2]==t[0][2]) for z in t): break
+            if sel is not None and t[0][2]!=sel: break
+            sel=t[0][2]
+            for z in t: L.setdefault(z[3][1],yes)
+            i=no
+        return (sel,L,i) if L else None
     def new(s,n=0): return {'q':[],'ver':n,'mem':n,'no':n,'own':{},'stmt':None}
     def peek(s,st): x=copy(st); x['q']=[]; return x
     def kind(s,x,y):
@@ -495,6 +518,7 @@ class Eq:
         if x[0]!=y[0]: raise Bad(why())
         k=x[0]
         if k=='f':
+            if '_routine' in y[1] and x[1] in s.A.fn and s.pair(('routine',x[1]),('routine',y[1])): s.note('a routine without a name'); y=(y[0],x[1])+y[2:]
             if not (x[1]==y[1] or y[1] in s.B.alias.get(x[1],()) or re.match(r'^(event\d+|ordinal_|function_|raiseevent)',y[1])): raise Bad(why())
             n,opt=len(x[2]),s.decl.get(('optional',x[1]),[])
             if len(y[2])>n and len(opt)==len(y[2]) and all(opt[n:]) and all(v[0] in('n','s','miss','nul') or v[0]=='in' and re.match(r'^var_',v[1]) for v in y[2][n:]): s.note('an argument the source leaves out'); y=y[:2]+(y[2][:n],)
@@ -634,6 +658,22 @@ def plain(x,neg=False):
         return ('all',op,tuple(l))
     if x[0]=='bin' and x[1] in NEG and neg: return ('bin',NEG[x[1]])+x[2:]
     return ('not',x) if neg else x
+def yesno(g):
+    """If c Then v = True Else v = False  is  v = c"""
+    def one(i):
+        x,o=g.n[i]
+        while x[0]=='nop': i=o[0]; x,o=g.n[i]
+        if x[0]=='s' and x[1][0]=='let':
+            try: v=norm(x[1][2],g.env)
+            except Exception: return None
+            if v in(('n',0),('n',-1)):
+                j=o[0]
+                while g.n[j][0][0]=='nop': j=g.n[j][1][0]
+                return x[1][1],v[1],j
+    for i,(x,o) in enumerate(g.n):
+        if x[0]=='if' and len(o)==2:
+            a,b=one(o[0]),one(o[1])
+            if a and b and a[0]==b[0] and a[2]==b[2] and a[1]!=b[1]: c=('par',x[1]); g.n[i]=[('s',('let',a[0],('bin','<>',c,('n',0)) if a[1] else ('bin','=',c,('n',0)))),[a[2]]]
 def touched(g):
     """names the routine gives a value, or hands to someone who might"""
     r=set()

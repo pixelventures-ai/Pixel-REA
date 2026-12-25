@@ -326,7 +326,7 @@ class G:
             m=re.match(r'(?is)^open\s+(.*?)\s+for\s+(\w+)((?:\s+access\s+(?:read\s+write|read|write))?(?:\s+(?:shared|lock\s+(?:read\s+write|read|write)))?)\s+as\s+(#?\s*.*?)(?:\s+len\s*=\s*(.*))?$',mask(l)); q=lambda n:l[m.start(n):m.end(n)]
             return ('stmt','open '+m.group(2).lower()+' '+re.sub(r'\s+',' ',m.group(3).lower().strip()).replace('access read write',''),(g.parse(q(1)),g.parse(q(4)))+((g.parse(q(5)),) if m.group(5) else ()))
         if k in('close','reset'): return ('stmt',k,tuple(g.parse(x) for x in commas(t[1:]) if x))
-        if k in('get','put','seek','line','input','width') and (len(t)>1 and (t[1]==('o','#') or t[1]==('w','input'))) or k in('get','put') and len(t)>2:
+        if k in('get','put','seek','line','input','width') and (len(t)>1 and (t[1]==('o','#') or t[1]==('w','input'))) or k in('get','put','seek') and len(t)>2:
             if k=='line': t=t[1:]
             return ('stmt',{'line':'line input'}.get(k,k),tuple(g.parse(x) if x else ('miss',) for x in commas(t[1:])))
         if k in('print','write') and len(t)>1 and t[1]==('o','#'):

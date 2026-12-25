@@ -338,7 +338,7 @@ def compare(vbp,out,res,flat=False):
         for x,y in zip(a,b):
             if '_routine' in y[0]: names[y[0].lower()]=x[0].lower()
             elif x[0].lower()!=y[0].lower(): res.append((vbp,k,x[0],'different',f'the name is {y[0]}',{}))
-    if flat: types,shared,byval,sizeof=world(parts)
+    if flat: types,shared,byval,sizeof=world(parts); pub=[l for k in S for l in S[k][1] if re.match(r'(?i)(public|global)\s+(?!const|enum|type|declare|event)',l)]
     fn={x[0].lower() for k in S for x in S[k][0]}|set(alias)
     for k in S:
         a,b=S[k][0],R.get(k)
@@ -354,7 +354,7 @@ def compare(vbp,out,res,flat=False):
             except Exception as e: res.append((vbp,k,x[0],'unread','recovered: '+str(e)[:90],notes)); continue
             if flat:
                 import equal
-                gs.vars=shared[k]|shared.get('*',set()); gr.vars={v for v in gs.vars}; gs.name=x[0].lower(); gr.name=ren(y[0].lower(),names); gs.params=params(x); gr.params=params(y); gr.loc=locals_of(y); gs.recs=records(x,types,sizeof,S[k][1])
+                gs.vars=shared[k]|shared.get('*',set()); gr.vars={v for v in gs.vars}; gs.name=x[0].lower(); gr.name=ren(y[0].lower(),names); gs.params=params(x); gr.params=params(y); gr.loc=locals_of(y); gs.recs=records(x,types,sizeof,pub+S[k][1])
                 try: q=equal.Eq(gs,gr,notes,byval); q.maybe='if this is a function' in raw(rec[k],y[2]).lower(); q.run(); res.append((vbp,k,x[0],'same','',notes))
                 except Bad as e: res.append((vbp,k,x[0],'different',str(e),notes))
                 except (RecursionError,equal.Slow): res.append((vbp,k,x[0],'too large','',notes))
