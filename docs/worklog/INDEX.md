@@ -14,3 +14,4 @@ that file for the full entry. Start here to get up to speed on the project.
 
 ## 2026-12-25
 - [WL-2026-12-25-001](./2026-12-25.md) — Visual Basic 5 and 6 support: own reader for P-code and machine code — _feature/done_
+- [WL-2026-12-25-002](./2026-12-25.md) — Closing check; what a Windows computer would need — _research/done_

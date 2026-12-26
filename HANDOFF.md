@@ -39,6 +39,7 @@
 | PowerBuilder DataWindow layout, and PowerBuilder compiled to machine code | SQL and texts are recovered, layout is not. Machine code goes to zword and Ghidra |
 | PowerBuilder 5, 2025 and unknown versions | No sample was found to test. `open` says so for a version it does not know |
 | FoxPro older than Visual FoxPro 8 | Not tested. FoxLift is made for version 9 |
+| Runs on Apple silicon Macs only, not on a Windows computer | Windows programs are read on the Mac: copy the file over. If Ahmed asks for "Windows support", build it for Linux inside Windows (WSL), not for Windows itself. Needed: a Linux path in `install.sh`, a Linux replacement for the Mac-only lock in `confine()`, and for `lipo`; WSL's setting that starts Windows programs turned off; `check.sh` passing on that computer. zword 0.2.4 has Linux and Windows downloads. Nothing of this is built or tested |
 | No Delphi program tested | Compare both engines on the first one |
 | `ask callers`, `xrefs` and `find-string` are zword alone, and can name the wrong function on 32-bit Windows | Use `find`, which reads the merged code |
 | Program versions are not compared with each other | zword has a `diff` command that could be added |
